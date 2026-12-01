@@ -1,0 +1,84 @@
+CREATE TABLE IF NOT EXISTS users (
+    id INTEGER PRIMARY KEY, username TEXT UNIQUE NOT NULL, name TEXT NOT NULL,
+    role TEXT NOT NULL CHECK(role IN ('worker','supervisor')),
+    salt TEXT NOT NULL, password TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS sessions (
+    token TEXT PRIMARY KEY, user_id INTEGER NOT NULL REFERENCES users(id),
+    expires INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS activities (
+    id INTEGER PRIMARY KEY, title TEXT NOT NULL, destination TEXT NOT NULL,
+    worker_id INTEGER NOT NULL REFERENCES users(id), due TEXT NOT NULL,
+    lat REAL NOT NULL, lon REAL NOT NULL, radius INTEGER NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS evidence (
+    id INTEGER PRIMARY KEY, activity_id INTEGER NOT NULL REFERENCES activities(id),
+    image BLOB NOT NULL, sha256 TEXT UNIQUE NOT NULL,
+    lat REAL NOT NULL, lon REAL NOT NULL, distance REAL NOT NULL,
+    note TEXT NOT NULL, exif TEXT NOT NULL, flags TEXT NOT NULL,
+    status TEXT NOT NULL CHECK(status IN ('valid','observed','rejected')),
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS events (
+    id INTEGER PRIMARY KEY, activity_id INTEGER NOT NULL REFERENCES activities(id),
+    actor_id INTEGER NOT NULL REFERENCES users(id), kind TEXT NOT NULL,
+    detail TEXT NOT NULL,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE TABLE IF NOT EXISTS incidents (
+    evidence_id INTEGER PRIMARY KEY REFERENCES evidence(id),
+    closed_at TEXT, resolution TEXT
+);
+CREATE INDEX IF NOT EXISTS evidence_activity ON evidence(activity_id, id);
+CREATE INDEX IF NOT EXISTS events_activity ON events(activity_id, id);
+CREATE VIEW IF NOT EXISTS activity_report AS
+    SELECT a.id, a.title, a.destination, a.worker_id, u.name AS worker,
+           a.due AS due_utc, a.created_at AS assigned_utc,
+           COALESCE(e.status,'pending') AS status,
+           e.created_at AS evidence_utc, e.distance AS distance_m,
+           (SELECT COUNT(*) FROM incidents i JOIN evidence x ON x.id=i.evidence_id
+             WHERE x.activity_id=a.id AND i.closed_at IS NULL) AS open_incidents
+    FROM activities a JOIN users u ON u.id=a.worker_id
+    LEFT JOIN evidence e ON e.id=(
+        SELECT MAX(id) FROM evidence WHERE activity_id=a.id
+    );
+
+CREATE TABLE IF NOT EXISTS work_shifts (
+    id INTEGER PRIMARY KEY,
+    worker_id INTEGER NOT NULL REFERENCES users(id),
+    title TEXT NOT NULL,
+    planned_start TEXT NOT NULL,
+    planned_end TEXT NOT NULL,
+    started_at TEXT,
+    finished_at TEXT,
+    CHECK (planned_start < planned_end),
+    CHECK (finished_at IS NULL OR (started_at IS NOT NULL AND finished_at >= started_at))
+);
+CREATE TABLE IF NOT EXISTS work_shift_activities (
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id),
+    activity_id INTEGER PRIMARY KEY REFERENCES activities(id)
+);
+CREATE INDEX IF NOT EXISTS shift_activities_shift ON work_shift_activities(shift_id);
+CREATE UNIQUE INDEX IF NOT EXISTS one_active_shift_per_worker
+    ON work_shifts(worker_id) WHERE started_at IS NOT NULL AND finished_at IS NULL;
+
+CREATE TABLE IF NOT EXISTS shift_exceptions (
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id),
+    activity_id INTEGER NOT NULL REFERENCES activities(id),
+    recorded_by INTEGER NOT NULL REFERENCES users(id),
+    category TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    status_at_close TEXT NOT NULL,
+    due_at_close TEXT NOT NULL,
+    evidence_at_close TEXT,
+    photo BLOB,
+    recorded_at TEXT NOT NULL,
+    next_shift_id INTEGER REFERENCES work_shifts(id),
+    rescheduled_by INTEGER REFERENCES users(id),
+    rescheduled_at TEXT,
+    coordination TEXT,
+    PRIMARY KEY (shift_id, activity_id)
+);
+CREATE INDEX IF NOT EXISTS shift_exceptions_next ON shift_exceptions(next_shift_id, activity_id);

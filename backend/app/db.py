@@ -1,0 +1,57 @@
+import hashlib
+import os
+import secrets
+import sqlite3
+from contextlib import contextmanager
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[2]
+DATABASE = Path(os.environ.get("FIELDTRACK_DB", ROOT / "database" / "data" / "fieldtrack.sqlite3"))
+
+
+@contextmanager
+def connect():
+    db = sqlite3.connect(DATABASE)
+    db.row_factory = sqlite3.Row
+    db.execute("PRAGMA foreign_keys = ON")
+    try:
+        with db:
+            yield db
+    finally:
+        db.close()
+
+
+def password_hash(password, salt):
+    return hashlib.pbkdf2_hmac("sha256", password.encode(), bytes.fromhex(salt), 600_000).hex()
+
+
+def initialize():
+    DATABASE.parent.mkdir(parents=True, exist_ok=True)
+    with connect() as db:
+        db.executescript((ROOT / "database" / "schema.sql").read_text(encoding="utf-8"))
+        db.execute("BEGIN IMMEDIATE")
+        if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
+            return
+        accounts = [
+            ("supervisor", "Lucía Torres", "supervisor"),
+            ("carlos", "Carlos Mendoza", "worker"),
+            ("ana", "Ana Quispe", "worker"),
+        ]
+        for username, name, role in accounts:
+            salt = secrets.token_hex(16)
+            db.execute("INSERT INTO users(username,name,role,salt,password) VALUES (?,?,?,?,?)",
+                       (username, name, role, salt, password_hash("Demo360!", salt)))
+        db.executemany("""
+            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius)
+            VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now',?),?,?,?)
+        """, [
+            ("Visita técnica 008", "Plaza de Armas, Arequipa", 2, "+2 hours", -16.3989, -71.5369, 150),
+            ("Verificación de instalación", "Mercado San Camilo, Arequipa", 2, "+1 day", -16.4031, -71.5347, 120),
+            ("Inspección de servicio", "Mirador de Yanahuara, Arequipa", 3, "+1 day", -16.3876, -71.5416, 150),
+        ])
+
+
+def event(db, activity_id, actor_id, kind, detail):
+    db.execute("INSERT INTO events(activity_id,actor_id,kind,detail) VALUES (?,?,?,?)",
+               (activity_id, actor_id, kind, detail))
+

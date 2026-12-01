@@ -1,0 +1,34 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>FieldTrack 360</title>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha256-p4NxAoJBhIIN+hmNHrzRCf9tD/miZyoHS5obTRR9BMY=" crossorigin="anonymous">
+<link rel="stylesheet" href="/style.css">
+<script defer src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin="anonymous"></script>
+<script type="module" src="/app.js"></script>
+</head>
+<body>
+<header><strong><b>F</b> FieldTrack 360</strong><div id="identity" hidden><span id="person"></span> <button id="logout">Cerrar sesión</button></div></header>
+<main>
+<p id="notice" role="status" hidden></p>
+<section id="login" hidden>
+  <div class="intro"><h1>Operaciones<br>en campo</h1><p>Asignaciones, evidencias y supervisión.</p></div>
+  <form id="access" class="panel">
+    <h2>Iniciar sesión</h2>
+    <label>Usuario<input name="username" autocomplete="username" required></label>
+    <label>Contraseña<input name="password" type="password" autocomplete="current-password" required></label>
+    <button>Entrar</button>
+    <p>Accesos de demostración</p>
+    <div class="actions"><button type="button" data-user="supervisor">Supervisión</button><button type="button" data-user="carlos">Carlos</button><button type="button" data-user="ana">Ana</button></div>
+  </form>
+</section>
+<section id="workspace" hidden>
+  <nav aria-label="Módulos"><button data-tab="FieldTrack">FieldTrack</button><button data-tab="ServiceProof">ServiceProof · Evidencias</button><button data-tab="Jornadas">Jornadas</button><button data-tab="AuditTrack">AuditTrack</button></nav>
+  <div class="split"><h1 id="heading"></h1><a class="button" id="export" href="/api/reports/activities.csv" hidden>Descargar CSV para Power BI</a></div>
+  <div id="content"></div>
+</section>
+</main>
+</body>
+</html>

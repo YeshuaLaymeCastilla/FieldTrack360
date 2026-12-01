@@ -1,0 +1,266 @@
+from datetime import datetime, timedelta, timezone
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, Depends, HTTPException, Request, Response
+from pydantic import AwareDatetime, BaseModel, Field, RootModel, StringConstraints, ValidationError
+from starlette.datastructures import UploadFile
+
+from .auth import current_user, supervisor
+from .db import connect, event
+from .evidence import MAX_BYTES, inspect_photo
+from PIL import Image
+
+router = APIRouter(prefix="/api")
+
+
+class Plan(BaseModel):
+    worker_id: int
+    title: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+    planned_start: AwareDatetime
+    hours: float = Field(ge=0.5, le=24)
+    activity_ids: list[int] = Field(min_length=1, max_length=100)
+
+
+class ExceptionReport(BaseModel):
+    activity_id: int
+    category: Literal["Cliente ausente", "Accidente", "Falla de vehículo", "Demora operativa", "Otro"]
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=600)]
+
+
+class Closure(RootModel):
+    root: list[ExceptionReport] = Field(max_length=100)
+
+
+class Reschedule(BaseModel):
+    next_start: AwareDatetime
+    hours: float = Field(ge=0.5, le=24)
+    coordination: Annotated[str, StringConstraints(strip_whitespace=True, min_length=5, max_length=600)]
+
+
+def utc(value):
+    return value.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+
+
+@router.get("/shifts")
+def list_shifts(user=Depends(current_user)):
+    audience = (user["role"], user["id"])
+    with connect() as db:
+        db.execute("BEGIN")
+        shifts = {}
+        for row in db.execute("""
+            SELECT s.*, u.name AS worker FROM work_shifts s JOIN users u ON u.id=s.worker_id
+            WHERE (?='supervisor' OR s.worker_id=?) ORDER BY s.planned_start DESC,s.id DESC
+        """, audience):
+            shifts[row["id"]] = dict(row) | {"activities": []}
+        for row in db.execute("""
+            WITH membership AS (
+                SELECT shift_id,activity_id FROM work_shift_activities
+                UNION SELECT shift_id,activity_id FROM shift_exceptions
+            )
+            SELECT link.shift_id,r.id,r.title,r.destination,
+                   COALESCE(x.due_at_close,r.due_utc) AS due_utc,
+                   COALESCE(x.status_at_close,r.status) AS status,
+                   CASE WHEN x.shift_id IS NULL THEN r.evidence_utc ELSE x.evidence_at_close END AS evidence_utc,
+                   r.status AS current_status,x.reason,x.category,x.photo IS NOT NULL AS has_photo,x.coordination,x.recorded_at,
+                   n.planned_start AS next_start, prior.planned_start AS previous_start,
+                   prior_report.coordination AS previous_coordination
+            FROM membership link JOIN work_shifts s ON s.id=link.shift_id
+            JOIN activity_report r ON r.id=link.activity_id
+            LEFT JOIN shift_exceptions x ON x.shift_id=s.id AND x.activity_id=r.id
+            LEFT JOIN work_shifts n ON n.id=x.next_shift_id
+            LEFT JOIN shift_exceptions prior_report ON prior_report.next_shift_id=s.id AND prior_report.activity_id=r.id
+            LEFT JOIN work_shifts prior ON prior.id=prior_report.shift_id
+            WHERE (?='supervisor' OR s.worker_id=?) ORDER BY due_utc,r.id
+        """, audience):
+            activity = dict(row)
+            shift = shifts[activity.pop("shift_id")]
+            if shift["finished_at"] and activity["evidence_utc"] and activity["evidence_utc"] > shift["finished_at"]:
+                activity["status"] = "pending"
+                activity["evidence_utc"] = None
+            shift["activities"].append(activity)
+    return {"server_time": utc(datetime.now(timezone.utc)), "shifts": list(shifts.values())}
+
+
+@router.post("/shifts", status_code=201)
+def schedule(body: Plan, user=Depends(supervisor)):
+    ids = set(body.activity_ids)
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        worker = db.execute("SELECT 1 FROM users WHERE id=? AND role='worker'", (body.worker_id,)).fetchone()
+        if not worker:
+            raise HTTPException(422, "Selecciona un trabajador válido.")
+        marks = ",".join("?" for _ in ids)
+        available = db.execute(f"""
+            SELECT COUNT(*) FROM activities a
+            LEFT JOIN work_shift_activities link ON link.activity_id=a.id
+            JOIN activity_report r ON r.id=a.id
+            WHERE a.worker_id=? AND a.id IN ({marks}) AND link.activity_id IS NULL AND r.status!='valid'
+        """, (body.worker_id, *ids)).fetchone()[0]
+        if available != len(ids):
+            raise HTTPException(409, "Selecciona actividades sin jornada y pendientes de completar de ese trabajador.")
+        start = utc(body.planned_start)
+        end = utc(body.planned_start + timedelta(hours=body.hours))
+        overlap = db.execute("""
+            SELECT 1 FROM work_shifts WHERE worker_id=? AND planned_start<? AND planned_end>?
+        """, (body.worker_id, end, start)).fetchone()
+        if overlap:
+            raise HTTPException(409, "Ya hay una jornada planificada en ese horario.")
+        shift_id = db.execute("""
+            INSERT INTO work_shifts(worker_id,title,planned_start,planned_end) VALUES (?,?,?,?)
+        """, (body.worker_id, body.title, start, end)).lastrowid
+        db.executemany("INSERT INTO work_shift_activities VALUES (?,?)", ((shift_id, a) for a in ids))
+    return {"id": shift_id}
+
+
+def worker_shift(db, shift_id, user):
+    if user["role"] != "worker":
+        raise HTTPException(403, "El trabajador registra su salida y cierre.")
+    shift = db.execute("SELECT * FROM work_shifts WHERE id=? AND worker_id=?", (shift_id, user["id"])).fetchone()
+    if not shift:
+        raise HTTPException(404, "Jornada no disponible.")
+    return shift
+
+
+@router.post("/shifts/{shift_id}/start")
+def start(shift_id: int, user=Depends(current_user)):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        shift = worker_shift(db, shift_id, user)
+        if shift["started_at"]:
+            return {"at": shift["started_at"]}
+        if db.execute("""
+            SELECT 1 FROM work_shifts WHERE worker_id=? AND started_at IS NOT NULL AND finished_at IS NULL
+        """, (user["id"],)).fetchone():
+            raise HTTPException(409, "Cierra la jornada activa antes de iniciar otra.")
+        now = utc(datetime.now(timezone.utc))
+        db.execute("UPDATE work_shifts SET started_at=? WHERE id=?", (now, shift_id))
+    return {"at": now}
+
+
+def close_shift(shift_id, reports, photos, user):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        shift = worker_shift(db, shift_id, user)
+        if shift["finished_at"]:
+            return {"at": shift["finished_at"]}
+        if not shift["started_at"]:
+            raise HTTPException(409, "Registra la salida antes de cerrar la jornada.")
+        pending = {row["id"]: row for row in db.execute("""
+            SELECT r.* FROM work_shift_activities link JOIN activity_report r ON r.id=link.activity_id
+            WHERE link.shift_id=? AND r.status!='valid'
+        """, (shift_id,))}
+        if set(pending) != set(reports):
+            raise HTTPException(409, "Documenta todas las entregas sin completar. Si cambió el estado de una entrega, vuelve a abrir la jornada.")
+        now = max(utc(datetime.now(timezone.utc)), shift["started_at"])
+        for activity_id, report in reports.items():
+            row = pending[activity_id]
+            db.execute("""
+                INSERT INTO shift_exceptions(shift_id,activity_id,recorded_by,category,reason,
+                    status_at_close,due_at_close,evidence_at_close,photo,recorded_at)
+                VALUES (?,?,?,?,?,?,?,?,?,?)
+            """, (shift_id, activity_id, user["id"], report.category, report.reason,
+                  row["status"], row["due_utc"], row["evidence_utc"], photos.get(activity_id), now))
+            event(db, activity_id, user["id"], "shift_exception", f"{report.category}. {report.reason}")
+        db.execute("UPDATE work_shifts SET finished_at=? WHERE id=?", (now, shift_id))
+    return {"at": now}
+
+
+@router.post("/shifts/{shift_id}/finish")
+async def finish(shift_id: int, request: Request, user=Depends(current_user)):
+    with connect() as db:
+        shift = worker_shift(db, shift_id, user)
+        if shift["finished_at"]:
+            return {"at": shift["finished_at"]}
+    if not request.headers.get("content-type", "").startswith("multipart/form-data"):
+        raise HTTPException(422, "Envía el formulario de cierre de jornada.")
+    async with request.form(max_files=100, max_fields=1) as form:
+        try:
+            closure = Closure.model_validate_json(form.get("reports", ""))
+        except ValidationError:
+            raise HTTPException(422, "Elige una causa y escribe al menos cinco caracteres por entrega pendiente.")
+        reports = {item.activity_id: item for item in closure.root}
+        if len(reports) != len(closure.root):
+            raise HTTPException(422, "Cada entrega admite un motivo de cierre.")
+        photos = {}
+        total_size = 0
+        for activity_id in reports:
+            photo = form.get(f"photo_{activity_id}")
+            if not isinstance(photo, UploadFile) or not photo.filename:
+                continue
+            raw = await photo.read(MAX_BYTES + 1)
+            total_size += len(raw)
+            if len(raw) > MAX_BYTES or total_size > 24 * 1024 * 1024:
+                raise HTTPException(413, "Usa fotos de hasta 8 MB y un máximo de 24 MB por cierre.")
+            try:
+                _, photos[activity_id] = inspect_photo(raw)
+            except (OSError, ValueError, SyntaxError, TypeError, ZeroDivisionError, Image.DecompressionBombError):
+                raise HTTPException(422, "La foto de incidencia debe ser JPEG, PNG o WebP válido.")
+    return close_shift(shift_id, reports, photos, user)
+
+
+@router.get("/shifts/{shift_id}/exceptions/{activity_id}/photo")
+def exception_photo(shift_id: int, activity_id: int, user=Depends(current_user)):
+    with connect() as db:
+        row = db.execute("""
+            SELECT x.photo FROM shift_exceptions x JOIN work_shifts s ON s.id=x.shift_id
+            WHERE x.shift_id=? AND x.activity_id=? AND (?='supervisor' OR s.worker_id=?)
+        """, (shift_id, activity_id, user["role"], user["id"])).fetchone()
+        if not row or not row["photo"]:
+            raise HTTPException(404, "Foto de incidencia no disponible.")
+        return Response(row["photo"], media_type="image/jpeg", headers={"Cache-Control":"no-store"})
+
+
+@router.post("/shifts/{shift_id}/exceptions/{activity_id}/reschedule")
+def reschedule(shift_id: int, activity_id: int, body: Reschedule, user=Depends(supervisor)):
+    peru = timezone(timedelta(hours=-5))
+    start_at = body.next_start
+    new_start = utc(start_at)
+    new_end = utc(start_at + timedelta(hours=body.hours))
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        row = db.execute("""
+            SELECT x.next_shift_id,s.worker_id,s.planned_start,s.finished_at,r.status
+            FROM shift_exceptions x JOIN work_shifts s ON s.id=x.shift_id
+            JOIN activity_report r ON r.id=x.activity_id
+            WHERE x.shift_id=? AND x.activity_id=?
+        """, (shift_id, activity_id)).fetchone()
+        if not row:
+            raise HTTPException(404, "Incidencia no disponible.")
+        if row["next_shift_id"]:
+            raise HTTPException(409, "La entrega ya fue reprogramada.")
+        if row["status"] == "valid":
+            raise HTTPException(409, "La entrega ya fue completada.")
+        source_day = datetime.fromisoformat(row["planned_start"]).astimezone(peru).date()
+        if new_start <= row["finished_at"] or start_at.astimezone(peru).date() <= source_day:
+            raise HTTPException(422, "Selecciona un día posterior al de la jornada original y una hora futura.")
+        if new_start <= utc(datetime.now(timezone.utc)):
+            raise HTTPException(422, "Selecciona un día y hora futuros.")
+        target = db.execute("""
+            SELECT id,started_at,finished_at FROM work_shifts
+            WHERE worker_id=? AND planned_start=? AND planned_end=?
+        """, (row["worker_id"], new_start, new_end)).fetchone()
+        if target and (target["started_at"] or target["finished_at"]):
+            raise HTTPException(409, "La jornada de destino ya empezó.")
+        if target:
+            target_id = target["id"]
+        else:
+            if db.execute("""
+                SELECT 1 FROM work_shifts WHERE worker_id=? AND planned_start<? AND planned_end>?
+            """, (row["worker_id"], new_end, new_start)).fetchone():
+                raise HTTPException(409, "Ya existe una jornada en ese horario. Usa su hora de salida y duración.")
+            title = f"Jornada reprogramada · {start_at.astimezone(peru):%d/%m/%Y}"
+            target_id = db.execute("""
+                INSERT INTO work_shifts(worker_id,title,planned_start,planned_end) VALUES (?,?,?,?)
+            """, (row["worker_id"], title, new_start, new_end)).lastrowid
+        cursor = db.execute("UPDATE work_shift_activities SET shift_id=? WHERE activity_id=? AND shift_id=?",
+                            (target_id, activity_id, shift_id))
+        if cursor.rowcount != 1:
+            raise HTTPException(409, "La entrega ya no pertenece a esta jornada.")
+        db.execute("UPDATE activities SET due=? WHERE id=?", (new_end, activity_id))
+        db.execute("""
+            UPDATE shift_exceptions SET next_shift_id=?,rescheduled_by=?,rescheduled_at=?,coordination=?
+            WHERE shift_id=? AND activity_id=?
+        """, (target_id, user["id"], utc(datetime.now(timezone.utc)), body.coordination, shift_id, activity_id))
+        event(db, activity_id, user["id"], "shift_reschedule",
+              f"Entrega reprogramada para {start_at.astimezone(peru):%d/%m/%Y %H:%M}. {body.coordination}")
+    return {"id": target_id}
