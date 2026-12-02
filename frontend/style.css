@@ -137,3 +137,11 @@ header{background:linear-gradient(115deg,#102432f5,#14554eeb)}
 .shift-stops li.carried-stop{border-left:4px solid #3d6ea6;padding-left:12px}
 .shift-stops form{margin:7px 0 12px}
 #gps-canvas{width:100%;height:auto;border:1px solid #bdd3da;border-radius:14px;background:repeating-linear-gradient(0deg,transparent 0 29px,#cbdde3 30px),repeating-linear-gradient(90deg,#f3fafb 0 29px,#cbdde3 30px)}
+.gps-controls{margin:0 0 10px;gap:8px}
+.gps-controls label{display:flex;align-items:center;gap:7px}
+.gps-controls label input{width:auto;min-height:0;accent-color:var(--green)}
+#gps-canvas{display:block;aspect-ratio:5/2;cursor:grab;touch-action:none;background:#e7efea}
+#gps-canvas:active{cursor:grabbing}
+#gps-list{list-style:none;padding:0}
+#gps-list li{background:#f8fcfd;border:1px solid #d2e1e8;border-radius:12px;padding:12px}
+#gps-list p{margin:8px 0 0} #gps-list button[aria-pressed="true"]{background:#12383e;color:#fff} .gps-workers{margin-top:14px}

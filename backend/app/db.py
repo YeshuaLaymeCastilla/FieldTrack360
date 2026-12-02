@@ -30,6 +30,13 @@ def initialize():
     with connect() as db:
         db.executescript((ROOT / "database" / "schema.sql").read_text(encoding="utf-8"))
         db.execute("BEGIN IMMEDIATE")
+        columns = {row["name"] for row in db.execute("PRAGMA table_info(shift_location_points)")}
+        if "captured_at_ms" not in columns:
+            db.execute("ALTER TABLE shift_location_points ADD COLUMN captured_at_ms INTEGER")
+        db.execute("""
+            CREATE UNIQUE INDEX IF NOT EXISTS shift_location_capture
+            ON shift_location_points(shift_id,captured_at_ms) WHERE captured_at_ms IS NOT NULL
+        """)
         if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
             return
         accounts = [

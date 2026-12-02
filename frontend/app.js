@@ -30,13 +30,13 @@ function notice(text = "", error = false) {
   panel.hidden = !text;
 }
 
-async function api(path, body) {
+async function api(path, body, {signal} = {}) {
   const options = body === undefined ? {} : { method: "POST", body };
   if (body !== undefined && !(body instanceof FormData)) {
     options.headers = { "Content-Type": "application/json" };
     options.body = JSON.stringify(body);
   }
-  const response = await fetch(path, { ...options, cache: "no-store" });
+  const response = await fetch(path, { ...options, cache: "no-store", signal });
   const data = await response.json();
   if (!response.ok) {
     if (response.status === 401 && state.user) showLogin();

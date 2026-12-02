@@ -92,3 +92,9 @@ CREATE TABLE IF NOT EXISTS shift_location_points (
     received_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS shift_location_recent ON shift_location_points(shift_id, id);
+
+CREATE TABLE IF NOT EXISTS mobile_credentials (
+    user_id INTEGER PRIMARY KEY REFERENCES users(id),
+    salt TEXT NOT NULL,
+    password TEXT NOT NULL
+);

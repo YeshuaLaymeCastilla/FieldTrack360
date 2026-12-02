@@ -39,19 +39,27 @@ def supervisor(user=Depends(current_user)):
     return user
 
 
+def verify_password(password, user):
+    expected = password_hash(password, user["salt"] if user else "0" * 32)
+    if not user or not hmac.compare_digest(expected, user["password"]):
+        raise HTTPException(401, "Usuario o contraseña incorrectos.")
+
+
+def issue_session(db, user, response):
+    token = secrets.token_urlsafe(32)
+    now = int(time.time())
+    db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
+    db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(token), user["id"], now + 28800))
+    response.set_cookie(COOKIE, token, max_age=28800, httponly=True, samesite="strict")
+    return {key: user[key] for key in ("id", "username", "name", "role")}
+
+
 @router.post("/login")
 def login(body: Credentials, response: Response):
     with connect() as db:
         user = db.execute("SELECT * FROM users WHERE username=?", (body.username.strip().lower(),)).fetchone()
-        expected = password_hash(body.password, user["salt"] if user else "0" * 32)
-        if not user or not hmac.compare_digest(expected, user["password"]):
-            raise HTTPException(401, "Usuario o contraseña incorrectos.")
-        token = secrets.token_urlsafe(32)
-        now = int(time.time())
-        db.execute("DELETE FROM sessions WHERE expires<=?", (now,))
-        db.execute("INSERT INTO sessions VALUES (?,?,?)", (digest(token), user["id"], now + 28800))
-    response.set_cookie(COOKIE, token, max_age=28800, httponly=True, samesite="strict")
-    return {key: user[key] for key in ("id", "username", "name", "role")}
+        verify_password(body.password, user)
+        return issue_session(db, user, response)
 
 
 @router.post("/logout")

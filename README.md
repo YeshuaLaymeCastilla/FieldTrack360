@@ -105,3 +105,43 @@ La hora de salida y cierre se registra en el servidor. El plazo de una jornada s
 Cada tarjeta de Jornadas muestra el avance y cuántas entregas quedaron sin completar. Puedes filtrar por fecha de salida y, como supervisor, por trabajador. Para probar varias entregas juntas, abre **Reparto de muestra · 3 entregas** como Carlos y registra la salida. Al cerrar la jornada, selecciona una causa, describe lo sucedido en cada entrega pendiente y adjunta una foto si corresponde. Si el plazo vence mientras la jornada está abierta, la tarjeta muestra una alerta. Esa alerta se muestra dentro de la aplicación.
 
 Supervisión puede revisar el incidente y reprogramar la entrega para un día posterior, dejando constancia de la coordinación. Si ya existe una jornada programada del trabajador con la misma salida y duración, se usa esa jornada. La fecha límite de la entrega pasa a ser el cierre programado de la nueva jornada. La tarjeta original conserva la evidencia disponible al cierre, el motivo y la fecha de reprogramación. La nueva tarjeta indica de qué jornada proviene la entrega. Los recuentos por jornada cuentan sus intentos programados. Una entrega trasladada aparece en ambos días como intento de cada jornada.
+
+## Probar seguimiento desde un celular en la red local
+
+Pide a TI un certificado y su clave privada en formato PEM para un nombre DNS local (o la IP) que el celular reconozca como válido. Conecta ambos equipos a una red que permita la comunicación entre ellos. Arranca FieldTrack usando la IP de la laptop en esa red:
+
+```powershell
+.\Iniciar-Demo.ps1 -Bind IP_DE_LA_LAPTOP -Certificate C:\certificados\fieldtrack.pem -PrivateKey C:\certificados\fieldtrack-key.pem
+```
+
+Abre `https://NOMBRE_O_IP_DEL_CERTIFICADO:8000` en el celular y en la laptop. Si usas el nombre, debe resolver a la IP de la laptop. En el celular, inicia tu jornada como Carlos, pulsa **Compartir ubicación** y concede el permiso. En la laptop, entra como Supervisión y abre **Seguimiento GPS**. El servidor lee el GPS cada vez que el navegador entrega una posición nueva, con un intervalo mínimo entre envíos para reducir tráfico. Mantén visible la página en el celular durante la prueba web.
+
+### Instalar mapa de calles local
+
+El mapa usa un extracto público de calles para encontrar la vía más cercana. No obtiene numeración de inmuebles. Para instalar o renovar la cobertura, exporta el resultado de esta consulta desde Overpass Turbo en formato de datos sin transformar (JSON):
+
+```text
+[out:json][timeout:30];
+way["highway"]["name"](-16.46,-71.60,-16.35,-71.47);
+out geom;
+```
+
+```powershell
+python .\demo\Cargar-Calles.py C:\ruta\calles-arequipa.json
+```
+
+Las calles provienen de OpenStreetMap (ODbL). Revisa https://www.openstreetmap.org/copyright para la licencia y atribución. El visor realiza la búsqueda de calle e ilustra el trayecto dentro de la aplicación. La precisión depende del GPS y de la cobertura vial instalada.
+
+### Cobertura del mapa de seguimiento
+
+El mapa local combina extractos públicos de OpenStreetMap para sectores del área metropolitana de Arequipa. Incluye calles y avenidas nombradas y lugares públicos registrados en los datos de origen. Puede faltar una vía nueva, una numeración, un lugar aún sin registrar o una zona fuera de los sectores descargados. Conserva la atribución a OpenStreetMap bajo ODbL si redistribuyes el mapa.
+
+`demo/Cargar-Calles.py` acepta varios extractos Overpass JSON y OpenStreetMap XML (`.osm`) en una sola ejecución y genera ambos archivos JSON del mapa. Al renovar la cobertura, incluye todos los sectores que quieras conservar.
+
+## Seguimiento Android con pantalla bloqueada
+
+El proyecto Android está en `android/`. Ábrelo con Android Studio, sincroniza Gradle con JDK 17 o 21 y con Android SDK 36. Esta configuración se preparó con Android Gradle Plugin 9.0.1 y Gradle 9.2.1. Desde Android Studio, genera el APK de depuración o ejecuta la aplicación en el Redmi. Si el APK de prueba ya está en la carpeta de descargas de FieldTrack, puedes abrir /descargas/FieldTrack-GPS.apk desde tu URL habitual. El navegador sigue siendo el panel de Lucía.
+
+Primero registra la salida de Carlos en FieldTrack web. Abre **FieldTrack GPS**, indica la URL HTTPS de FieldTrack o ngrok, el usuario y contraseña del enlace si tiene protección y las credenciales de FieldTrack. Pulsa **Cargar mis jornadas**, elige la jornada activa y concede ubicación precisa. Confirma que la notificación de seguimiento esté visible antes de bloquear la pantalla. La notificación permite detener el GPS. Mientras Android mantenga el servicio, puede registrar puntos con la pantalla bloqueada. Si se corta la conexión, guarda una cola temporal en memoria y la reenvía al recuperarse. Forzar el cierre, apagar el teléfono o perder el servicio descarta la cola no enviada.
+
+Para validar, bloquea la pantalla del Redmi durante un minuto mientras caminas con datos móviles y comprueba en Supervisión que **GPS capturado a las** siga cambiando. Prueba también el botón **Detener** de la notificación. La versión web muestra **Sin lecturas recientes** al dejar de recibir posiciones.
