@@ -37,6 +37,12 @@ def initialize():
             CREATE UNIQUE INDEX IF NOT EXISTS shift_location_capture
             ON shift_location_points(shift_id,captured_at_ms) WHERE captured_at_ms IS NOT NULL
         """)
+        for name in ("elena", "marco", "paula"):
+            db.execute("""
+                UPDATE users SET username=?
+                WHERE username=? AND role='worker'
+                AND NOT EXISTS (SELECT 1 FROM users WHERE username=?)
+            """, (name, f"{name}_demo", name))
         if db.execute("SELECT 1 FROM users LIMIT 1").fetchone():
             return
         accounts = [
@@ -47,7 +53,7 @@ def initialize():
         for username, name, role in accounts:
             salt = secrets.token_hex(16)
             db.execute("INSERT INTO users(username,name,role,salt,password) VALUES (?,?,?,?,?)",
-                       (username, name, role, salt, password_hash("Demo360!", salt)))
+                       (username, name, role, salt, password_hash("123456", salt)))
         db.executemany("""
             INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius)
             VALUES (?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now',?),?,?,?)

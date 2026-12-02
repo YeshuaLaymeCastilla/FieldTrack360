@@ -29,6 +29,7 @@ def detail(activity_id: int, user=Depends(current_user)):
         activity_for(db, activity_id, user)
         photos = [dict(row) for row in db.execute("""
             SELECT e.id,e.lat,e.lon,e.distance,e.note,e.exif,e.flags,e.status,e.created_at,
+                   EXISTS(SELECT 1 FROM evidence_originals o WHERE o.evidence_id=e.id) AS has_original,
                    e.sha256,i.closed_at,i.resolution,i.evidence_id IS NOT NULL AS has_incident
             FROM evidence e LEFT JOIN incidents i ON i.evidence_id=e.id
             WHERE activity_id=? ORDER BY e.id DESC

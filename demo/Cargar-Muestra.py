@@ -26,8 +26,8 @@ DESTINATIONS = [
 ]
 TITLES = ["Visita técnica", "Verificación de instalación", "Inspección de servicio",
           "Control de inventario", "Seguimiento de ruta", "Entrega documentada"]
-SAMPLE_WORKERS = [("marco_demo", "Marco Rojas"), ("elena_demo", "Elena Salas"),
-                  ("paula_demo", "Paula Vargas")]
+SAMPLE_WORKERS = [("marco", "Marco Rojas"), ("elena", "Elena Salas"),
+                  ("paula", "Paula Vargas")]
 
 
 def utc(instant):
@@ -58,7 +58,7 @@ def create_demo():
             salt = secrets.token_hex(16)
             db.execute(
                 "INSERT INTO users(username,name,role,salt,password) VALUES (?,?,'worker',?,?)",
-                (username, name, salt, password_hash("Demo360!", salt)),
+                (username, name, salt, password_hash("123456", salt)),
             )
         workers = db.execute("SELECT id FROM users WHERE role='worker' ORDER BY id").fetchall()
         boss = db.execute("SELECT id FROM users WHERE username='supervisor'").fetchone()["id"]

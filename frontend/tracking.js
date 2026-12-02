@@ -15,18 +15,32 @@ function trailSegments(points) {
   const segments = [];
   let segment;
   let previous;
+  let candidate;
+  let lastReliable;
   for (const point of points) {
     if (point.accuracy > trailAccuracy) continue;
-    if (!previous || captureTime(point) - captureTime(previous) > 45000) {
-      segment = [point];
+    const gap = lastReliable && captureTime(point)-captureTime(lastReliable)>45000;
+    lastReliable = point;
+    if (!previous || gap) {
+      segment=[point];
       segments.push(segment);
-      previous = point;
+      previous=point;
+      candidate=null;
       continue;
     }
-    const distance = distanceInMeters(previous, point);
-    if (distance < Math.max(4, (previous.accuracy + point.accuracy) / 2)) continue;
+    const threshold=Math.max(8,(previous.accuracy+point.accuracy)*.8);
+    if (distanceInMeters(previous,point)<threshold) {
+      candidate=null;
+      continue;
+    }
+    if (!candidate || captureTime(point)-captureTime(candidate)>10000 ||
+      distanceInMeters(candidate,point)>Math.max(30,candidate.accuracy+point.accuracy)) {
+      candidate=point;
+      continue;
+    }
     segment.push(point);
-    previous = point;
+    previous=point;
+    candidate=null;
   }
   return segments;
 }
@@ -165,7 +179,7 @@ function draw(canvas, routes, roads, places, view) {
   const zoom = scale * view.zoom;
   const position = p => [450+view.x+((p.lon-lon)*lonScale-cx)*zoom,
     180+view.y-(p.lat-lat-cy)*zoom];
-  ctx.fillStyle = "#e8efe9";
+  ctx.fillStyle = "#111e2e";
   ctx.fillRect(0, 0, 900, 360);
   ctx.lineJoin = "round";
   ctx.textAlign = "center";
@@ -177,7 +191,7 @@ function draw(canvas, routes, roads, places, view) {
     const box = [x-half,y-13,x+half,y+5];
     if (box[0]<5 || box[2]>895 || labels.some(([l,t,r,b]) => box[0]<r && box[2]>l && box[1]<b && box[3]>t)) return false;
     labels.push(box);
-    ctx.strokeStyle = "#f8fcfa";
+    ctx.strokeStyle = "#111e2e";
     ctx.lineWidth = 3;
     ctx.strokeText(text,x,y,width);
     ctx.fillText(text,x,y,width);
@@ -188,20 +202,20 @@ function draw(canvas, routes, roads, places, view) {
     if (!projected.some(([x,y]) => x > -45 && x < 945 && y > -45 && y < 405)) continue;
     ctx.beginPath();
     projected.forEach(([x,y],i) => i ? ctx.lineTo(x,y) : ctx.moveTo(x,y));
-    ctx.strokeStyle = "#bdc9c7";
+    ctx.strokeStyle = "#28394e";
     ctx.lineWidth = 5;
     ctx.stroke();
-    ctx.strokeStyle = "#fff";
+    ctx.strokeStyle = "#566d83";
     ctx.lineWidth = 3;
     ctx.stroke();
     const [x,y] = projected[Math.floor(projected.length/2)];
     if (!named.has(name) && x > 60 && x < 840 && y > 18 && y < 342 && named.size < 25) {
-      ctx.fillStyle = "#344f55";
+      ctx.fillStyle = "#d4e2eb";
       if (label(name,x,y-4,130)) named.add(name);
     }
   }
   ctx.font = "10px system-ui";
-  ctx.fillStyle = "#325e77";
+  ctx.fillStyle = "#8fc3eb";
   let marked = 0;
   for (const [name, lat, lon] of places) {
     const [x,y] = position({lat,lon});
@@ -213,7 +227,7 @@ function draw(canvas, routes, roads, places, view) {
   paths.forEach((route,index) => {
     const latest = route.points.at(-1);
     if (!latest) return;
-    const color = view.worker === null ? `hsl(${Math.round((route.worker_id ?? index) * 137.508) % 360} 68% 34%)` : "#087861";
+    const color = view.worker === null ? `hsl(${Math.round((route.worker_id ?? index) * 137.508) % 360} 82% 65%)` : "#51e2bd";
     ctx.strokeStyle = color;
     ctx.lineWidth = 4;
     for (const segment of route.segments) {
@@ -229,12 +243,10 @@ function draw(canvas, routes, roads, places, view) {
       }
     }
     const anchor = route.segments.at(-1)?.at(-1);
-    const stable = anchor &&
-      distanceInMeters(anchor,latest) <= Math.max(anchor.accuracy,latest.accuracy);
-    const [x,y] = position(stable ? anchor : latest);
+    const [x,y] = position(anchor ?? latest);
     if (view.accuracy) {
       ctx.beginPath();
-      ctx.arc(x,y,latest.accuracy * zoom / 111195,0,Math.PI*2);
+      ctx.arc(x,y,(anchor ?? latest).accuracy * zoom / 111195,0,Math.PI*2);
       ctx.fillStyle = color;
       ctx.globalAlpha = .13;
       ctx.fill();

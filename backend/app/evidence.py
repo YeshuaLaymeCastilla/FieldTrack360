@@ -23,19 +23,39 @@ def distance_m(lat, lon, target_lat, target_lon):
     return 12_742_000 * math.asin(math.sqrt(min(1, h)))
 
 
+def exif_coordinates(gps):
+    result = []
+    try:
+        for ref, values, negative in ((gps[1], gps[2], "S"), (gps[3], gps[4], "W")):
+            if isinstance(ref, bytes):
+                ref = ref.decode("ascii")
+            if ref not in ("N", "S", "E", "W"):
+                return None
+            degrees, minutes, seconds = map(float, values)
+            decimal = degrees + minutes/60 + seconds/3600
+            result.append(-decimal if ref == negative else decimal)
+        if not (-90 <= result[0] <= 90 and -180 <= result[1] <= 180):
+            return None
+        return result
+    except (KeyError, ValueError, TypeError, OverflowError, ZeroDivisionError):
+        return None
+
+
 def inspect_photo(raw):
     with Image.open(BytesIO(raw), formats=["JPEG", "PNG", "WEBP"]) as photo:
         if photo.width * photo.height > MAX_PIXELS:
             raise ValueError("Imagen demasiado grande.")
         exif = photo.getexif()
+        gps = exif_coordinates(exif.get_ifd(34853))
         fields = {
             "captured_at": exif.get_ifd(34665).get(36867) or exif.get(306),
             "camera": exif.get(272),
-            "embedded_gps": bool(exif.get_ifd(34853)),
+            "embedded_gps": gps is not None,
         }
         metadata = {key: str(value)[:160] if value else None for key, value in fields.items()
                     if key != "embedded_gps"}
         metadata["embedded_gps"] = fields["embedded_gps"]
+        metadata["gps"] = gps
         preview = ImageOps.exif_transpose(photo).convert("RGB")
         preview.thumbnail((1600, 1600))
         clean = BytesIO()
@@ -67,6 +87,10 @@ def submit(
         flags.append("Ubicación fuera del radio asignado.")
     if not metadata["captured_at"]:
         flags.append("La foto no incluye fecha EXIF.")
+    if not metadata["embedded_gps"]:
+        flags.append("La foto no incluye ubicación EXIF verificable.")
+    elif distance_m(*metadata["gps"], lat, lon) > max(50, activity["radius"]):
+        flags.append("La ubicación EXIF no coincide con el GPS enviado.")
     status = "observed" if flags else "valid"
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
@@ -82,6 +106,7 @@ def submit(
                   json.dumps(metadata), json.dumps(flags), status)).lastrowid
         except sqlite3.IntegrityError:
             raise HTTPException(409, "Esta fotografía exacta ya fue registrada.")
+        db.execute("INSERT INTO evidence_originals(evidence_id,payload) VALUES (?,?)", (evidence_id,raw))
         if flags:
             db.execute("INSERT INTO incidents(evidence_id) VALUES (?)", (evidence_id,))
         event(db, activity_id, user["id"], "evidence", "Evidencia registrada. " + " ".join(flags))
@@ -96,3 +121,22 @@ def image(evidence_id: int, user=Depends(current_user)):
             raise HTTPException(404, "Fotografía no disponible.")
         activity_for(db, row["activity_id"], user)
         return Response(row["image"], media_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+
+@router.get("/evidence/{evidence_id}/original")
+def original(evidence_id: int, user=Depends(current_user)):
+    with connect() as db:
+        row = db.execute("""
+            SELECT e.activity_id,e.sha256,o.payload
+            FROM evidence e JOIN evidence_originals o ON o.evidence_id=e.id WHERE e.id=?
+        """, (evidence_id,)).fetchone()
+        if not row:
+            raise HTTPException(404, "El archivo original no está disponible.")
+        activity_for(db, row["activity_id"], user)
+        with Image.open(BytesIO(row["payload"])) as source:
+            extension = {"JPEG":"jpg", "PNG":"png", "WEBP":"webp"}[source.format]
+        return Response(row["payload"], media_type="application/octet-stream", headers={
+            "Cache-Control":"no-store", "X-Content-Type-Options":"nosniff",
+            "Content-Disposition":f'attachment; filename="evidencia-{evidence_id}-original.{extension}"',
+            "X-FieldTrack-SHA256":row["sha256"],
+        })

@@ -10,17 +10,14 @@ try {
     $venvPython = Join-Path $PSScriptRoot '.venv/Scripts/python.exe'
     $python = if (Test-Path -LiteralPath $venvPython) { $venvPython } else { 'python' }
     Write-Host 'Accesos para FieldTrack GPS. Cada línea muestra usuario / contraseña.'
-    if ($ClavesFaciles) {
-        $pin = Read-Host 'Elige un PIN privado de seis dígitos para la demo' -AsSecureString
-        $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($pin)
-        try { $env:FIELDTRACK_DEMO_MOBILE_PIN = [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) }
-        finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
-    }
+    $buildKey = Join-Path $env:LOCALAPPDATA 'FieldTrack360/mobile/apk-gate.txt'
+    if (!(Test-Path -LiteralPath $buildKey)) { throw 'Falta la clave local de la compilación de prueba.' }
+    $env:FIELDTRACK_APK_GATE = (Get-Content -LiteralPath $buildKey -Raw).Trim()
     try {
         & $python $prepare $webPolicy $mobilePolicy
         if ($LASTEXITCODE -ne 0) { throw 'No se pudo preparar el acceso móvil.' }
     } finally {
-        Remove-Item Env:FIELDTRACK_DEMO_MOBILE_PIN -ErrorAction SilentlyContinue
+        Remove-Item Env:FIELDTRACK_APK_GATE -ErrorAction SilentlyContinue
     }
     & ngrok http 8000 --url 'https://errand-broker-unviable.ngrok-free.dev' --traffic-policy-file $mobilePolicy
     if ($LASTEXITCODE -ne 0) { throw "ngrok terminó con código $LASTEXITCODE." }

@@ -21,9 +21,11 @@ def credentials(policy):
             if step.get("type") == "basic-auth" for entry in step["config"]["credentials"]]
 
 
-def prepare(web_policy, mobile_policy, pin=None):
+def prepare(web_policy, mobile_policy, pin=None, demo_key=None):
     if pin is not None and (len(pin) != 6 or not pin.isascii() or not pin.isdecimal()):
         raise ValueError("El PIN debe tener seis dígitos.")
+    if demo_key is not None and (len(demo_key) != 32 or any(c not in "0123456789abcdef" for c in demo_key)):
+        raise ValueError("La clave de la compilación móvil no es válida.")
     web = credentials(json.loads(web_policy.read_text(encoding="utf-8-sig")))
     if len(web) != 1 or not web[0].startswith("demo:") or len(web[0].split(":", 1)[1]) < 8:
         raise ValueError("Se esperaba la política web protegida de FieldTrack con el usuario demo.")
@@ -43,14 +45,15 @@ def prepare(web_policy, mobile_policy, pin=None):
         for user in users:
             username = user["username"]
             name = username.removesuffix("_demo").capitalize()
-            password = f"{name}{pin}" if pin is not None else saved.get(username) or secrets.token_urlsafe(10)
+            password = ("123456" if demo_key else
+                        f"{name}{pin}" if pin is not None else saved.get(username) or secrets.token_urlsafe(10))
             pairs[username] = password
             salt = secrets.token_hex(16)
             db.execute("""
                 INSERT INTO mobile_credentials VALUES (?,?,?)
                 ON CONFLICT(user_id) DO UPDATE SET salt=excluded.salt,password=excluded.password
             """, (user["id"], salt, password_hash(password, salt)))
-        mobile = [f"{username}:{password}" for username, password in pairs.items()]
+        mobile = [f"{username}:{demo_key or password}" for username, password in pairs.items()]
         rules = {"on_http_request": [
             {"expressions": [MOBILE], "actions": [action(mobile)]},
             {"expressions": [f"!{MOBILE}"], "actions": [action(web)]},
@@ -67,5 +70,5 @@ if __name__ == "__main__":
     parser.add_argument("web_policy", type=Path)
     parser.add_argument("mobile_policy", type=Path)
     args = parser.parse_args()
-    for username, password in prepare(args.web_policy, args.mobile_policy, os.environ.get("FIELDTRACK_DEMO_MOBILE_PIN")).items():
+    for username, password in prepare(args.web_policy, args.mobile_policy, os.environ.get("FIELDTRACK_DEMO_MOBILE_PIN"), os.environ.get("FIELDTRACK_APK_GATE")).items():
         print(f"{username} / {password}")

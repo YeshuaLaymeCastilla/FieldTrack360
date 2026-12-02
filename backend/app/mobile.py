@@ -2,7 +2,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .auth import Credentials, current_user, issue_session, verify_password
 from .db import connect
-from .shifts import list_shifts
+from .shifts import list_shifts, start
 from .tracking import PositionBatch, record_batch, stop
 
 router = APIRouter(prefix="/api/mobile")
@@ -29,6 +29,11 @@ def worker(user=Depends(current_user)):
 @router.get("/shifts")
 def shifts(user=Depends(worker)):
     return list_shifts(user)
+
+
+@router.post("/shifts/{shift_id}/start")
+def start_shift(shift_id: int, user=Depends(worker)):
+    return start(shift_id, user)
 
 
 @router.post("/tracking/{shift_id}/positions")

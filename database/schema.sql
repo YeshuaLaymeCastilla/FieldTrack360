@@ -98,3 +98,8 @@ CREATE TABLE IF NOT EXISTS mobile_credentials (
     salt TEXT NOT NULL,
     password TEXT NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS evidence_originals (
+    evidence_id INTEGER PRIMARY KEY REFERENCES evidence(id) ON DELETE CASCADE,
+    payload BLOB NOT NULL
+);

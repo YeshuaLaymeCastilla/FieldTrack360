@@ -128,7 +128,7 @@ function assignForm(workers) {
 
 function proofForm(a) {
   return `<form data-form="proof">
-    <label>Fotografía (JPEG, PNG o WebP)<input name="photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" required></label>
+    <p class="muted">Conservamos el archivo original. Si la cámara no incluye fecha o GPS, la evidencia pasa a revisión.</p><label>Fotografía (JPEG, PNG o WebP)<input name="photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" required></label>
     <div class="actions"><button type="button" class="secondary" data-gps>Usar mi ubicación</button>
     <button type="button" class="secondary" data-gps="demo" data-lat="${a.lat}" data-lon="${a.lon}">Simular GPS del destino</button></div>
     <small id="gps-status">Permite el GPS del navegador o usa el destino simulado para la demo.</small>
@@ -151,6 +151,8 @@ function photoCard(photo) {
   const incident = photo.has_incident ? (photo.closed_at ? "Incidencia cerrada. " + safe(photo.resolution) : "Incidencia abierta.") : "";
   return `<article class="evidence">${badge(photo.status)} <small>${date(photo.created_at)} (registro del servidor)</small>
     <img src="/api/evidence/${photo.id}/photo" alt="Fotografía de la actividad">
+    ${photo.has_original ? `<p><a href="/api/evidence/${photo.id}/original">Descargar original con metadatos</a></p>` : ""}
+
     <p>GPS ${photo.lat}, ${photo.lon} · Distancia al destino <strong>${photo.distance} m</strong></p>
     <p>Fecha EXIF ${safe(photo.exif.captured_at || "sin dato")} · Cámara ${safe(photo.exif.camera || "sin dato")} · GPS EXIF ${photo.exif.embedded_gps ? "presente" : "sin dato"}</p>
     <p>${safe(photo.note)} ${safe(photo.flags.join(" "))}</p><p>${incident}</p>${review}</article>`;
@@ -479,7 +481,7 @@ byId("access").addEventListener("submit", event => {
 });
 byId("login").onclick = event => {
   const username = event.target.dataset.user;
-  if (username) run(async () => enter(await api("/api/login", { username, password: "Demo360!" })), event.target);
+  if (username) run(async () => enter(await api("/api/login", { username, password: "123456" })), event.target);
 };
 byId("logout").onclick = () => run(async () => {
   await stopSharing(api).catch(() => {});

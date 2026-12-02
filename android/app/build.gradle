@@ -1,7 +1,11 @@
 plugins {
     id 'com.android.application' version '9.0.1'
 }
+def demoGate = providers.environmentVariable('FIELDTRACK_APK_GATE').orElse('').get()
+if (!(demoGate ==~ /[a-f0-9]{0,32}/)) throw new GradleException('Invalid FieldTrack demo key')
+
 android {
+    buildFeatures { buildConfig true }
     namespace 'org.fieldtrack.mobile'
     compileSdk 36
 
@@ -9,8 +13,9 @@ android {
         applicationId 'org.fieldtrack.mobile'
         minSdk 26
         targetSdk 35
-        versionCode 4
-        versionName '1.3'
+        versionCode 6
+        versionName '1.5'
+        buildConfigField 'String', 'DEMO_GATE', '"' + demoGate + '"'
     }
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_17
