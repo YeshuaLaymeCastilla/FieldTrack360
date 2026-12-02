@@ -162,6 +162,7 @@ def close_shift(shift_id, reports, photos, user):
                   row["status"], row["due_utc"], row["evidence_utc"], photos.get(activity_id), now))
             event(db, activity_id, user["id"], "shift_exception", f"{report.category}. {report.reason}")
         db.execute("UPDATE work_shifts SET finished_at=? WHERE id=?", (now, shift_id))
+        db.execute("DELETE FROM shift_location_points WHERE shift_id=?", (shift_id,))
     return {"at": now}
 
 
@@ -264,3 +265,4 @@ def reschedule(shift_id: int, activity_id: int, body: Reschedule, user=Depends(s
         event(db, activity_id, user["id"], "shift_reschedule",
               f"Entrega reprogramada para {start_at.astimezone(peru):%d/%m/%Y %H:%M}. {body.coordination}")
     return {"id": target_id}
+

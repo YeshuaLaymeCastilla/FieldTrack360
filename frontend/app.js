@@ -1,3 +1,4 @@
+import { closeViewer, openViewer, stopSharing, syncSharing, toggleSharing } from "./tracking.js";
 import { shiftSummary, shiftPlan, shiftChoices, shiftCards } from "./shifts.js";
 
 const byId = id => document.getElementById(id);
@@ -11,7 +12,7 @@ let shiftTime;
 const shiftFilters = { day: "", person: "" };
 let detailBack = null;
 let refreshActive = false;
-const headings = { Jornadas: "Jornadas de reparto", FieldTrack: "Actividades", ServiceProof: "Evidencias de campo", AuditTrack: "Supervisión y productividad" };
+const headings = { Seguimiento: "Seguimiento GPS", Jornadas: "Jornadas de reparto", FieldTrack: "Actividades", ServiceProof: "Evidencias de campo", AuditTrack: "Supervisión y productividad" };
 const statuses = { pending: "Pendiente", valid: "Completada", observed: "Observada", rejected: "Rechazada" };
 const safe = value => String(value ?? "").replace(/[&<>"']/g, char =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
@@ -65,6 +66,8 @@ async function run(action, button) {
 }
 
 function showLogin() {
+  closeViewer();
+  stopSharing(api).catch(() => {});
   Object.assign(state, { user: null, tab: "FieldTrack", id: null, ...auditFilters });
   byId("workspace").hidden = byId("identity").hidden = true;
   byId("login").hidden = false;
@@ -83,6 +86,7 @@ async function enter(user) {
   byId("identity").hidden = byId("workspace").hidden = false;
   byId("login").hidden = true;
   document.querySelector('[data-tab="AuditTrack"]').hidden = !isSupervisor();
+  document.querySelector('[data-tab="Seguimiento"]').hidden = !isSupervisor();
   await render();
 }
 
@@ -300,13 +304,19 @@ function paintShifts() {
     ${stops.length ? Math.round(100 * done / stops.length) : 0}% de avance</p></section>`;
   byId("shift-results").innerHTML = totals + (isSupervisor() ? shiftSummary(visible) : "") +
     shiftCards(visible, shiftTime, isSupervisor(), date, safe, badge);
+  syncSharing();
 }
 
 async function render() {
+  closeViewer();
   const rows = await api("/api/activities");
   byId("heading").textContent = headings[state.tab];
   byId("export").hidden = state.tab !== "AuditTrack";
   document.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-current", state.tab === button.dataset.tab));
+  if (state.tab === "Seguimiento" && isSupervisor()) {
+    openViewer(content, api, safe);
+    return;
+  }
   const selected = rows.find(a => a.id === state.id);
   if (selected) {
     content.innerHTML = await details(selected);
@@ -472,6 +482,7 @@ byId("login").onclick = event => {
   if (username) run(async () => enter(await api("/api/login", { username, password: "Demo360!" })), event.target);
 };
 byId("logout").onclick = () => run(async () => {
+  await stopSharing(api).catch(() => {});
   await api("/api/logout", {});
   showLogin();
 }, byId("logout"));
@@ -493,6 +504,8 @@ byId("workspace").onclick = event => {
   } else if (button.hasAttribute("data-clear-filters")) {
     Object.assign(state, auditFilters);
     run(render, button);
+  } else if (button.dataset.sharePosition) {
+    run(() => toggleSharing(Number(button.dataset.sharePosition), api), button);
   } else if (button.dataset.shift) {
     run(async () => {
       await api(`/api/shifts/${button.dataset.shift}/${button.dataset.action}`, {});
@@ -551,6 +564,7 @@ content.onsubmit = event => {
         });
         payload.append("reports", JSON.stringify(reports));
         await api(`/api/shifts/${form.dataset.shiftId}/finish`, payload);
+        await stopSharing(api).catch(() => {});
         break;
       }
       case "shift-reschedule": {

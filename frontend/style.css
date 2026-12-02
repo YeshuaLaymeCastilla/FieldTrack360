@@ -136,3 +136,4 @@ header{background:linear-gradient(115deg,#102432f5,#14554eeb)}
 .carry-label{background:#e0eeff;color:#163d6a}
 .shift-stops li.carried-stop{border-left:4px solid #3d6ea6;padding-left:12px}
 .shift-stops form{margin:7px 0 12px}
+#gps-canvas{width:100%;height:auto;border:1px solid #bdd3da;border-radius:14px;background:repeating-linear-gradient(0deg,transparent 0 29px,#cbdde3 30px),repeating-linear-gradient(90deg,#f3fafb 0 29px,#cbdde3 30px)}

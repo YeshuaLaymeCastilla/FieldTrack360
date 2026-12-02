@@ -82,3 +82,13 @@ CREATE TABLE IF NOT EXISTS shift_exceptions (
     PRIMARY KEY (shift_id, activity_id)
 );
 CREATE INDEX IF NOT EXISTS shift_exceptions_next ON shift_exceptions(next_shift_id, activity_id);
+
+CREATE TABLE IF NOT EXISTS shift_location_points (
+    id INTEGER PRIMARY KEY,
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id),
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    accuracy REAL NOT NULL,
+    received_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS shift_location_recent ON shift_location_points(shift_id, id);

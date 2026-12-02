@@ -3,7 +3,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 from fastapi.staticfiles import StaticFiles
 
-from . import audit, auth, evidence, operations, shifts
+from . import audit, auth, evidence, operations, shifts, tracking
 from .db import ROOT, initialize
 
 
@@ -14,8 +14,9 @@ async def lifespan(app):
 
 
 app = FastAPI(title="FieldTrack 360", version="1.0", lifespan=lifespan)
-for module in (auth, operations, evidence, audit, shifts):
+for module in (auth, operations, evidence, audit, shifts, tracking):
     app.include_router(module.router)
 app.mount("/", StaticFiles(directory=ROOT / "frontend", html=True), name="web")
+
 
 
