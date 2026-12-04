@@ -74,8 +74,7 @@ public final class MainActivity extends Activity {
             new Thread(() -> {
                 try {
                     FieldTrackApi api = new FieldTrackApi(SERVER, user, BuildConfig.DEMO_GATE.isEmpty() ? passwordValue : BuildConfig.DEMO_GATE);
-                    JSONObject profile = api.request("/api/mobile/login",
-                            new JSONObject().put("username", user).put("password", passwordValue));
+                    JSONObject profile = api.login(user,passwordValue);
                     if (!"worker".equals(profile.optString("role"))) throw new IllegalArgumentException("Entra con una cuenta de trabajador.");
                     JSONArray rows = api.request("/api/mobile/shifts", null).getJSONArray("shifts");
                     runOnUiThread(() -> {
@@ -92,11 +91,11 @@ public final class MainActivity extends Activity {
                             int id = shift.optInt("id");
                             share.setOnClickListener(w -> {
                                 if (active) {
-                                    share(api,id,false);
+                                    share(api,id,false,user,passwordValue);
                                 } else if (new java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.ROOT) {{
                                     setTimeZone(java.util.TimeZone.getTimeZone("America/Lima"));
                                 }}.format(new java.util.Date()).equals(day)) {
-                                    share(api,id,true);
+                                    share(api,id,true,user,passwordValue);
                                 } else {
                                     status.setText("Esta jornada está programada para " + day + ".");
                                 }
@@ -150,7 +149,7 @@ public final class MainActivity extends Activity {
         button.setLayoutParams(spacing);
     }
 
-    private void share(FieldTrackApi api, int shift, boolean registerStart) {
+    private void share(FieldTrackApi api, int shift, boolean registerStart, String user, String pass) {
         Runnable launch = () -> {
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) != PackageManager.PERMISSION_GRANTED) {
                 status.setText("Activa la ubicación precisa para iniciar el recorrido.");
@@ -161,6 +160,8 @@ public final class MainActivity extends Activity {
             request.putExtra("origin", api.origin);
             request.putExtra("basic", api.basic);
             request.putExtra("cookie", api.cookie);
+            request.putExtra("username", user);
+            request.putExtra("password", pass);
             request.putExtra("shift", shift);
             startForegroundService(request);
             status.setText("Buscando señal. Cuando la notificación diga ubicación enviada, puedes bloquear la pantalla.");
@@ -170,7 +171,7 @@ public final class MainActivity extends Activity {
                 status.setText("Registrando salida…");
                 new Thread(() -> {
                     try {
-                        api.request("/api/mobile/shifts/" + shift + "/start",new JSONObject());
+                        api.requestWithRenewal("/api/mobile/shifts/" + shift + "/start",new JSONObject(),user,pass);
                         runOnUiThread(launchService);
                     } catch (Exception error) {
                         runOnUiThread(() -> status.setText("No se pudo registrar la salida. " + error.getMessage()));

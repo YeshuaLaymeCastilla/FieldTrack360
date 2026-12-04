@@ -103,3 +103,26 @@ CREATE TABLE IF NOT EXISTS evidence_originals (
     evidence_id INTEGER PRIMARY KEY REFERENCES evidence(id) ON DELETE CASCADE,
     payload BLOB NOT NULL
 );
+
+CREATE TABLE IF NOT EXISTS gps_history (
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id),
+    captured_at_ms INTEGER NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    accuracy REAL NOT NULL,
+    speed_mps REAL,
+    battery_pct INTEGER,
+    PRIMARY KEY (shift_id,captured_at_ms)
+);
+CREATE INDEX IF NOT EXISTS gps_history_age ON gps_history(captured_at_ms);
+CREATE TABLE IF NOT EXISTS shift_geofences (
+    id INTEGER PRIMARY KEY,
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id),
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius INTEGER NOT NULL,
+    created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS geofences_shift ON shift_geofences(shift_id);

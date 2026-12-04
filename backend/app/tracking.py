@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, supervisor
 from .db import connect
 from .shifts import worker_shift
+from .route_history import readable_readings
 
 router = APIRouter(prefix="/api/tracking")
 
@@ -42,6 +43,8 @@ def record_position(shift_id: int, body: Position, user=Depends(current_user)):
 
 class CapturedPosition(Position):
     captured_at_ms: int = Field(gt=0)
+    speed_mps: float | None = Field(default=None,ge=0,le=125)
+    battery_pct: int | None = Field(default=None,ge=0,le=100)
 
 
 class PositionBatch(BaseModel):
@@ -57,11 +60,12 @@ def record_batch(shift_id: int, body: PositionBatch, user=Depends(current_user))
             raise HTTPException(409, "Solo puedes compartir ubicación durante una jornada activa.")
         now = int(time.time())
         lower = max((now - 86400) * 1000, int(datetime.fromisoformat(shift["started_at"]).timestamp()*1000) - 60000)
+        accepted = [p for p in body.points if lower <= p.captured_at_ms <= (now + 120) * 1000]
+        readable_readings(db, shift_id, accepted, now)
         db.executemany("""
             INSERT INTO shift_location_points(shift_id,lat,lon,accuracy,received_at,captured_at_ms)
             VALUES (?,?,?,?,?,?) ON CONFLICT DO NOTHING
-        """, ((shift_id, p.lat, p.lon, p.accuracy, now, p.captured_at_ms) for p in body.points
-                if lower <= p.captured_at_ms <= (now + 120) * 1000))
+        """, ((shift_id, p.lat, p.lon, p.accuracy, now, p.captured_at_ms) for p in accepted))
         db.execute("""
             DELETE FROM shift_location_points WHERE shift_id=? AND id IN (
                 SELECT id FROM shift_location_points WHERE shift_id=?
@@ -107,7 +111,9 @@ def overview(response: Response, user=Depends(supervisor)):
         """)]
         by_id = {route["id"]: route for route in routes if route["id"] is not None}
         for row in db.execute("""
-            SELECT p.shift_id,p.lat,p.lon,p.accuracy,p.received_at,COALESCE(p.captured_at_ms,p.received_at*1000) AS captured_at_ms FROM shift_location_points p
+            SELECT p.shift_id,p.lat,p.lon,p.accuracy,p.received_at,COALESCE(p.captured_at_ms,p.received_at*1000) AS captured_at_ms,
+                   h.speed_mps,h.battery_pct FROM shift_location_points p
+            LEFT JOIN gps_history h ON h.shift_id=p.shift_id AND h.captured_at_ms=p.captured_at_ms
             JOIN work_shifts s ON s.id=p.shift_id
             WHERE s.started_at IS NOT NULL AND s.finished_at IS NULL
               AND EXISTS (SELECT 1 FROM shift_location_points recent

@@ -37,6 +37,15 @@ def initialize():
             CREATE UNIQUE INDEX IF NOT EXISTS shift_location_capture
             ON shift_location_points(shift_id,captured_at_ms) WHERE captured_at_ms IS NOT NULL
         """)
+        db.execute("""
+            DELETE FROM gps_history WHERE captured_at_ms < (unixepoch('now','-30 days') * 1000)
+        """)
+        db.execute("""
+            INSERT OR IGNORE INTO gps_history(shift_id,captured_at_ms,lat,lon,accuracy)
+            SELECT shift_id,COALESCE(captured_at_ms,received_at*1000),lat,lon,accuracy
+            FROM shift_location_points
+            WHERE COALESCE(captured_at_ms,received_at*1000) >= unixepoch('now','-30 days')*1000
+        """)
         for name in ("elena", "marco", "paula"):
             db.execute("""
                 UPDATE users SET username=?

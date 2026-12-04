@@ -1,6 +1,13 @@
+import {closeNational,openNational} from "./national-map.js";
+
 let active = null;
 let timer = null;
-const roadsUrl = "/map/arequipa-roads.json";
+const cityMaps = {
+  arequipa:{name:"Arequipa",lat:-16.399,lon:-71.537},
+  moquegua:{name:"Moquegua",lat:-17.193,lon:-70.934},
+  puno:{name:"Puno",lat:-15.841,lon:-70.023},
+  tacna:{name:"Tacna",lat:-18.010,lon:-70.253}
+};
 const streetAccuracy = 25;
 const trailAccuracy = 45;
 
@@ -143,10 +150,11 @@ export async function toggleSharing(id, api) {
 }
 
 export function closeViewer() {
+  closeNational();
   clearInterval(timer);
 }
 
-function draw(canvas, routes, roads, places, view) {
+function draw(canvas, routes, roads, places, boundaries, view) {
   const ctx = canvas.getContext("2d");
   const dpr = Math.min(window.devicePixelRatio || 1,3);
   if (canvas.width !== Math.round(900*dpr)) {
@@ -181,6 +189,28 @@ function draw(canvas, routes, roads, places, view) {
     180+view.y-(p.lat-lat-cy)*zoom];
   ctx.fillStyle = "#111e2e";
   ctx.fillRect(0, 0, 900, 360);
+  if (zoom < 850) {
+    ctx.strokeStyle = "#7898a8";
+    ctx.fillStyle = "#1d3547";
+    ctx.lineWidth = 1;
+    for (const feature of boundaries) {
+      const {type,coordinates} = feature.geometry;
+      const polygons = type === "MultiPolygon" ? coordinates : type === "Polygon" ? [coordinates] : [];
+      for (const polygon of polygons) {
+        ctx.beginPath();
+        for (const ring of polygon) {
+          ring.forEach(([lon,lat], index) => {
+            const [x,y] = position({lat,lon});
+            if (index) ctx.lineTo(x,y);
+            else ctx.moveTo(x,y);
+          });
+          ctx.closePath();
+        }
+        ctx.fill("evenodd");
+        ctx.stroke();
+      }
+    }
+  }
   ctx.lineJoin = "round";
   ctx.textAlign = "center";
   ctx.font = "11px system-ui";
@@ -197,7 +227,7 @@ function draw(canvas, routes, roads, places, view) {
     ctx.fillText(text,x,y,width);
     return true;
   }
-  for (const [name, coordinates] of roads) {
+  for (const [name, coordinates] of (zoom >= 850 ? roads : [])) {
     const projected = coordinates.map(([lat,lon]) => position({lat,lon}));
     if (!projected.some(([x,y]) => x > -45 && x < 945 && y > -45 && y < 405)) continue;
     ctx.beginPath();
@@ -217,7 +247,7 @@ function draw(canvas, routes, roads, places, view) {
   ctx.font = "10px system-ui";
   ctx.fillStyle = "#8fc3eb";
   let marked = 0;
-  for (const [name, lat, lon] of places) {
+  for (const [name, lat, lon] of (zoom >= 25000 ? places : [])) {
     const [x,y] = position({lat,lon});
     if (x < 60 || x > 840 || y < 18 || y > 342) continue;
     if (!label(name,x,y+13,120)) continue;
@@ -266,8 +296,9 @@ function draw(canvas, routes, roads, places, view) {
   });
 }
 
-export function openViewer(content, api, safe) {
-  content.innerHTML = '<section class="panel"><h2>Recorrido de las jornadas activas</h2><p>Consulta cada segundo. Arrastra el mapa para explorar.</p><div class="actions gps-controls"><button type="button" class="secondary" id="gps-plus" aria-label="Acercar">+</button><button type="button" class="secondary" id="gps-minus" aria-label="Alejar">−</button><button type="button" class="secondary" id="gps-center">Centrar mapa</button><button type="button" class="secondary" id="gps-all">Mapa general</button><button type="button" class="secondary" id="gps-clear">Limpiar rutas</button><label><input id="gps-accuracy" type="checkbox" checked> Mostrar margen de precisión</label></div><h3 id="gps-map-title">Mapa general</h3><canvas id="gps-canvas" width="900" height="360" aria-label="Recorridos GPS compartidos"></canvas><p><small>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a></small></p><p id="gps-sync" class="muted"></p><p id="gps-info" role="status"></p><section class="gps-workers"><h3>Repartidores</h3><ul id="gps-list"></ul></section></section>';
+export async function openViewer(content, api, safe) {
+  if (await openNational(content,api,safe,trailSegments)) return;
+  content.innerHTML = '<section class="panel"><h2>Recorrido de las jornadas activas</h2><p>Consulta cada segundo. Arrastra el mapa para explorar.</p><div class="actions gps-controls"><button type="button" class="secondary" id="gps-plus" aria-label="Acercar">+</button><button type="button" class="secondary" id="gps-minus" aria-label="Alejar">−</button><button type="button" class="secondary" id="gps-center">Centrar mapa</button><button type="button" class="secondary" id="gps-all">Mapa general</button><label>Ver zona<select id="gps-region"><option value="">Recorrido actual</option><option value="peru">Todo el Perú</option></select></label><button type="button" class="secondary" id="gps-clear">Limpiar rutas</button><label><input id="gps-accuracy" type="checkbox" checked> Mostrar margen de precisión</label></div><h3 id="gps-map-title">Mapa general</h3><canvas id="gps-canvas" width="900" height="360" aria-label="Recorridos GPS compartidos"></canvas><p><small>© <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> · Límites: <a href="https://www.geoboundaries.org/" target="_blank" rel="noopener">geoBoundaries</a></small></p><p id="gps-sync" class="muted"></p><p id="gps-info" role="status"></p><section class="gps-workers"><h3>Repartidores</h3><ul id="gps-list"></ul></section></section>';
   const canvas = document.getElementById("gps-canvas");
   const info = document.getElementById("gps-info");
   const list = document.getElementById("gps-list");
@@ -275,7 +306,19 @@ export function openViewer(content, api, safe) {
   const view = {zoom:1,x:0,y:0,accuracy:true,worker:null};
   const clock = new Intl.DateTimeFormat("es-PE",{timeZone:"America/Lima",timeStyle:"medium"});
   let routes = [];
-  const redraw = () => draw(canvas,routes,roads,places,view);
+  let boundaries = [];
+  const region = document.getElementById("gps-region");
+  for (const [key, city] of Object.entries(cityMaps)) region.add(new Option(city.name,key));
+  const redraw = () => draw(canvas,routes,roads,places,boundaries,view);
+  region.onchange = () => {
+    const selected = region.value;
+    const start = selected === "peru" ? {lat:-9.30,lon:-75.5,scale:17} :
+      cityMaps[selected] ? {...cityMaps[selected],scale:32000} : null;
+    const camera = start ? {...start,lonScale:Math.cos(start.lat*Math.PI/180),cx:0,cy:0} : null;
+    Object.assign(view,{camera,worker:null,zoom:1,x:0,y:0});
+    redraw();
+    updateSelection();
+  };
   function zoomBy(factor) {
     const zoom = Math.max(.35,Math.min(8,view.zoom * factor));
     view.x *= zoom/view.zoom;
@@ -286,10 +329,12 @@ export function openViewer(content, api, safe) {
   document.getElementById("gps-plus").onclick = () => zoomBy(1.4);
   document.getElementById("gps-minus").onclick = () => zoomBy(1/1.4);
   document.getElementById("gps-center").onclick = () => {
+    region.value = "";
     Object.assign(view,{camera:null,zoom:1,x:0,y:0});
     redraw();
   };
   document.getElementById("gps-all").onclick = () => {
+    region.value = "";
     Object.assign(view,{camera:null,zoom:1,x:0,y:0,worker:null});
     redraw();
     updateSelection();
@@ -320,7 +365,7 @@ export function openViewer(content, api, safe) {
   canvas.onlostpointercapture = event => { if (drag?.id === event.pointerId) drag = null; };
   function updateSelection() {
     const worker = routes.find(route => route.worker_id === view.worker);
-    document.getElementById("gps-map-title").textContent = worker ? "Mapa de " + worker.name : "Mapa general";
+    document.getElementById("gps-map-title").textContent = worker ? "Mapa de " + worker.name : region.value === "peru" ? "Perú" : cityMaps[region.value]?.name ?? "Mapa general";
     document.getElementById("gps-clear").hidden = view.worker !== null;
     document.getElementById("gps-all").setAttribute("aria-pressed", String(view.worker === null));
     list.querySelectorAll("[data-locate]").forEach(button => {
@@ -330,6 +375,7 @@ export function openViewer(content, api, safe) {
   list.addEventListener("click", event => {
     const button = event.target.closest("[data-locate]");
     if (!button) return;
+    region.value = "";
     Object.assign(view,{camera:null,zoom:1,x:0,y:0,worker:Number(button.dataset.locate)});
     redraw();
     updateSelection();
@@ -354,17 +400,28 @@ export function openViewer(content, api, safe) {
   let roads = [];
   let places = [];
   let mapReady = false;
-  fetch("/map/arequipa-places.json").then(response => response.ok ? response.json() : [])
-    .then(result => { places = result; previousData = undefined; refresh(); }).catch(() => {});
-  fetch(roadsUrl).then(response => {
-    if (!response.ok) throw new Error("Mapa local no disponible.");
-    return response.json();
-  }).then(result => {
-    roads = result;
-    mapReady = true;
-    previousData = undefined;
-    refresh();
+  async function loadMap(path) {
+    const result = await fetch(path);
+    if (!result.ok) throw new Error("Mapa no disponible.");
+    return result.json();
+  }
+  loadMap("/map/peru-adm1.json").then(result => {
+    if (!canvas.isConnected) return;
+    boundaries = result.features;
+    redraw();
   }).catch(() => {});
+  for (const city of Object.keys(cityMaps)) {
+    Promise.all([loadMap(`/map/${city}-roads.json`),loadMap(`/map/${city}-places.json`)])
+      .then(([newRoads,newPlaces]) => {
+        if (!canvas.isConnected) return;
+        roads = roads.concat(newRoads);
+        places = places.concat(newPlaces);
+        mapReady = true;
+        previousData = undefined;
+        redraw();
+        refresh();
+      }).catch(() => {});
+  }
   async function refresh() {
     if (loading || document.hidden || !canvas.isConnected) return;
     loading = true;
@@ -395,7 +452,7 @@ export function openViewer(content, api, safe) {
           }
         }
         const address = street ? "Cerca de " + street : !p ? "" :
-          canIdentify ? "Calle sin identificar" : "Señal imprecisa · calle por confirmar";
+          canIdentify ? "Calle no disponible en el mapa local" : "Señal imprecisa · calle por confirmar";
         const recent = p && now-captureTime(p) <= 15000 && now/1000-route.last_seen <= 15;
         const status = recent ? "Ubicación en vivo" : route.last_seen ?
           "Sin lecturas recientes" : "No está compartiendo ubicación";

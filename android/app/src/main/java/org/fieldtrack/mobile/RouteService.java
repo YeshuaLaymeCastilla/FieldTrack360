@@ -12,6 +12,7 @@ import android.location.Location;
 import android.location.LocationListener;
 import android.location.LocationManager;
 import android.os.IBinder;
+import android.os.BatteryManager;
 import android.os.Looper;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -31,6 +32,8 @@ public final class RouteService extends Service implements LocationListener {
     private final AtomicBoolean ended = new AtomicBoolean();
     private LocationManager locationManager;
     private FieldTrackApi api;
+    private String username;
+    private String password;
     private int shiftId;
     private long lastFix;
     private long lastGpsFix;
@@ -50,6 +53,9 @@ public final class RouteService extends Service implements LocationListener {
                 NotificationManager.IMPORTANCE_LOW));
         startForeground(NOTIFICATION, notification("Esperando una lectura GPS."));
         shiftId = intent.getIntExtra("shift",0);
+        username = intent.getStringExtra("username");
+        password = intent.getStringExtra("password");
+        intent.removeExtra("password");
         api = FieldTrackApi.authenticated(intent.getStringExtra("origin"),intent.getStringExtra("basic"),
                 intent.getStringExtra("cookie"));
         locationManager = getSystemService(LocationManager.class);
@@ -95,6 +101,14 @@ public final class RouteService extends Service implements LocationListener {
             JSONObject fix = new JSONObject()
                     .put("lat",location.getLatitude()).put("lon",location.getLongitude())
                     .put("accuracy",location.getAccuracy()).put("captured_at_ms",captured);
+            if (location.hasSpeed() && location.getSpeed() >= 0 && location.getSpeed() <= 125) {
+                fix.put("speed_mps", location.getSpeed());
+            }
+            BatteryManager manager = getSystemService(BatteryManager.class);
+            if (manager != null) {
+                int level = manager.getIntProperty(BatteryManager.BATTERY_PROPERTY_CAPACITY);
+                if (level >= 0 && level <= 100) fix.put("battery_pct", level);
+            }
             synchronized (queue) {
                 if (queue.size() >= 1800) queue.removeFirst();
                 queue.addLast(fix);
@@ -115,7 +129,7 @@ public final class RouteService extends Service implements LocationListener {
         }
         if (batch.isEmpty()) return;
         try {
-            api.request("/api/mobile/tracking/" + shiftId + "/positions",new JSONObject().put("points",new JSONArray(batch)));
+            api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",new JSONObject().put("points",new JSONArray(batch)),username,password);
             long sentThrough = batch.get(batch.size() - 1).getLong("captured_at_ms");
             synchronized (queue) {
                 while (!queue.isEmpty() && queue.peekFirst().optLong("captured_at_ms") <= sentThrough) queue.removeFirst();
@@ -150,7 +164,7 @@ public final class RouteService extends Service implements LocationListener {
         if (locationManager != null) locationManager.removeUpdates(this);
         synchronized (queue) { queue.clear(); }
         if (api != null) network.execute(() -> {
-            try { api.request("/api/mobile/tracking/" + shiftId + "/stop",new JSONObject()); }
+            try { api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/stop",new JSONObject(),username,password); }
             catch (Exception ignored) { /* The supervisor view marks the fix as stale. */ }
         });
         network.shutdown();

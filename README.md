@@ -145,3 +145,13 @@ El proyecto Android está en `android/`. Ábrelo con Android Studio, sincroniza 
 Primero registra la salida de Carlos en FieldTrack web. Abre **FieldTrack GPS**, indica la URL HTTPS de FieldTrack o ngrok, el usuario y contraseña del enlace si tiene protección y las credenciales de FieldTrack. Pulsa **Cargar mis jornadas**, elige la jornada activa y concede ubicación precisa. Confirma que la notificación de seguimiento esté visible antes de bloquear la pantalla. La notificación permite detener el GPS. Mientras Android mantenga el servicio, puede registrar puntos con la pantalla bloqueada. Si se corta la conexión, guarda una cola temporal en memoria y la reenvía al recuperarse. Forzar el cierre, apagar el teléfono o perder el servicio descarta la cola no enviada.
 
 Para validar, bloquea la pantalla del Redmi durante un minuto mientras caminas con datos móviles y comprueba en Supervisión que **GPS capturado a las** siga cambiando. Prueba también el botón **Detener** de la notificación. La versión web muestra **Sin lecturas recientes** al dejar de recibir posiciones.
+
+## Mapa nacional, historial y geocercas
+
+El visor carga un solo mapa de Perú mediante MapLibre. El archivo nacional de Geofabrik se guarda en `database/data/peru-shortbread.mbtiles` y se sirve en teselas desde FieldTrack. En otra máquina, descarga el archivo de Perú desde https://download.geofabrik.de/south-america/peru/ y guárdalo con ese nombre. Las teselas, bibliotecas y fuentes del mapa se sirven desde la propia aplicación. Fuentes de datos: OpenStreetMap (ODbL), Geofabrik y geoBoundaries para los límites administrativos. Los puntos de seguimiento no se envían a esos proveedores.
+
+En **Supervisión → Seguimiento GPS**, elige un ejecutivo para centrar su ruta. Con el APK 1.6 puedes ver la batería y la velocidad cuando Android entrega esos datos. Para revisar el pasado, selecciona una fecha en **Historial y paradas → Ver jornadas**.
+
+Para agregar una geocerca, elige una jornada aún abierta, abre **Agregar geocerca** y pulsa un lugar visible o un punto del mapa. Indica el nombre, el tipo y el radio. Las entradas y salidas necesitan lecturas con precisión suficiente en lados distintos del límite. Una falta de señal queda como salida sin confirmar. Las horas usan el momento de captura en el dispositivo.
+
+Los nuevos puntos se archivan en la base SQLite de FieldTrack durante 30 días, incluso si se cierra la jornada o se limpia el mapa en vivo. Reiniciar purga los registros vencidos. El historial no puede reconstruir puntos que ya se habían borrado antes de la actualización. El mapa superpone el recorrido GPS real y las paradas asignadas. El cálculo de una ruta recomendada por carretera requerirá un motor de ruteo aparte.

@@ -316,7 +316,7 @@ async function render() {
   byId("export").hidden = state.tab !== "AuditTrack";
   document.querySelectorAll("[data-tab]").forEach(button => button.setAttribute("aria-current", state.tab === button.dataset.tab));
   if (state.tab === "Seguimiento" && isSupervisor()) {
-    openViewer(content, api, safe);
+    await openViewer(content, api, safe);
     return;
   }
   const selected = rows.find(a => a.id === state.id);

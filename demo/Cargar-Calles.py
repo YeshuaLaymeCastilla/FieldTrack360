@@ -1,6 +1,7 @@
 """Build the local map from OpenStreetMap XML or Overpass JSON exports."""
 import argparse
 import json
+import re
 import xml.etree.ElementTree as ET
 from pathlib import Path
 
@@ -63,13 +64,16 @@ def map_records(sources):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("extracts", nargs="+", type=Path)
+    parser.add_argument("--zone", default="arequipa", help="Identificador del paquete, por ejemplo tacna")
     args = parser.parse_args()
+    if not re.fullmatch("[a-z0-9-]+", args.zone):
+        parser.error("Usa letras minúsculas, dígitos o guiones en el identificador.")
     ways, places = map_records(args.extracts)
     if not ways:
         parser.error("Incluye al menos un extracto de calles con geometría.")
     folder = Path(__file__).resolve().parents[1] / "frontend" / "map"
     folder.mkdir(parents=True, exist_ok=True)
-    for name, records in (("arequipa-roads", ways), ("arequipa-places", places)):
+    for name, records in ((f"{args.zone}-roads", ways), (f"{args.zone}-places", places)):
         path = folder / f"{name}.json"
         path.write_text(json.dumps(list(records.values()), ensure_ascii=False, separators=(",", ":")),
                         encoding="utf-8")

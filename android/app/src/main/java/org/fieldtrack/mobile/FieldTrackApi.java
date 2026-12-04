@@ -36,6 +36,24 @@ final class FieldTrackApi {
         return api;
     }
 
+    JSONObject login(String username, String password) throws Exception {
+        JSONObject profile = request("/api/mobile/login",
+                new JSONObject().put("username",username).put("password",password));
+        if (cookie == null) throw new IOException("FieldTrack no devolvió una sesión.");
+        return profile;
+    }
+
+    JSONObject requestWithRenewal(String path, JSONObject body, String username, String password) throws Exception {
+        try {
+            return request(path,body);
+        } catch (HttpFailure failure) {
+            if (failure.status != 401 || failure.tunnelAuth || username == null || password == null) throw failure;
+            cookie = null;
+            login(username,password);
+            return request(path,body);
+        }
+    }
+
     JSONObject request(String path, JSONObject body) throws Exception {
         HttpsURLConnection http = (HttpsURLConnection) new URL(origin + path).openConnection();
         http.setInstanceFollowRedirects(false);
@@ -55,8 +73,13 @@ final class FieldTrackApi {
             }
             int code = http.getResponseCode();
             if (code < 200 || code >= 300) throw new HttpFailure(code, http.getHeaderField("WWW-Authenticate") != null);
-            String header = http.getHeaderField("Set-Cookie");
-            if (header != null) cookie = header.split(";", 2)[0];
+            for (var header : http.getHeaderFields().entrySet()) {
+                if (!"Set-Cookie".equalsIgnoreCase(header.getKey())) continue;
+                for (String value : header.getValue()) {
+                    String pair = value.split(";",2)[0].trim();
+                    if (pair.startsWith("fieldtrack_session=")) cookie = pair;
+                }
+            }
             try (var input = http.getInputStream(); var result = new ByteArrayOutputStream()) {
                 byte[] bytes = new byte[4096];
                 int count;
@@ -72,7 +95,8 @@ final class FieldTrackApi {
         final int status;
         final boolean tunnelAuth;
         HttpFailure(int status, boolean challenge) {
-            super(status == 401 ? "Revisa tu usuario y contraseña de FieldTrack." : "El servidor respondió " + status);
+            super(status == 401 ? (challenge ? "El enlace de ngrok rechazó el acceso." :
+                    "Sesión o credenciales de FieldTrack no válidas.") : "El servidor respondió " + status);
             this.status = status;
             this.tunnelAuth = status == 401 && challenge;
         }
