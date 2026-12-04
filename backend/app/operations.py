@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, RootModel, field_validator
 
 from .auth import current_user, supervisor
 from .db import connect, event
@@ -20,7 +20,9 @@ class Assignment(BaseModel):
     due: datetime
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
-    radius: int = Field(default=10, ge=10, le=10000)
+    radius: int = Field(default=10, ge=1, le=10)
+
+    catalog_choice: Literal["existing","replace"] | None = None
 
     @field_validator("title", "destination", "city", "department", mode="before")
     @classmethod
@@ -72,18 +74,72 @@ def activities(user=Depends(current_user)):
     return rows
 
 
-@router.post("/activities", status_code=201)
-def assign(body: Assignment, user=Depends(supervisor)):
+def select_destination(db,body):
+    names=(body.destination,body.city,body.department)
+    match=db.execute("""
+        SELECT lat,lon FROM destination_registry
+        WHERE name=? COLLATE NOCASE AND city=? COLLATE NOCASE AND department=? COLLATE NOCASE
+        UNION ALL
+        SELECT lat,lon FROM activities WHERE catalog_destination=1 AND destination=? COLLATE NOCASE
+        AND city=? COLLATE NOCASE AND department=? COLLATE NOCASE LIMIT 1
+    """,names+names).fetchone()
+    if match and body.catalog_choice is None:
+        raise HTTPException(409,{"code":"destination_exists",
+            "message":"Este destino ya está guardado para la ciudad seleccionada.",
+            "lat":match["lat"],"lon":match["lon"]})
+    if match and body.catalog_choice=="existing":
+        body=body.model_copy(update={"lat":match["lat"],"lon":match["lon"]})
+    db.execute("""
+        INSERT INTO destination_registry(name,city,department,lat,lon,radius)
+        VALUES (?,?,?,?,?,?) ON CONFLICT DO UPDATE SET lat=excluded.lat,lon=excluded.lon,radius=excluded.radius
+    """,(*names,body.lat,body.lon,body.radius))
+    return body
+
+
+def insert_assignment(db,body,user):
+    if not db.execute("SELECT 1 FROM users WHERE role='worker' AND id=?",(body.worker_id,)).fetchone():
+        raise HTTPException(422,"Selecciona un trabajador válido.")
+    body=select_destination(db,body)
+    due=body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00","Z")
+    activity_id=db.execute("""
+        INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius,city,department,category,catalog_destination)
+        VALUES (?,?,?,?,?,?,?,?,?,?,1)
+    """,(body.title,body.destination,body.worker_id,due,body.lat,body.lon,body.radius,
+          body.city,body.department,body.category)).lastrowid
+    db.execute("""
+        INSERT INTO work_shift_activities(shift_id,activity_id)
+        SELECT id,? FROM work_shifts WHERE worker_id=? AND field_day=1 AND started_at IS NOT NULL
+           AND finished_at IS NULL AND date(planned_start,'-5 hours')=date(?,'-5 hours')
+    """,(activity_id,body.worker_id,due))
+    event(db,activity_id,user["id"],"assignment","Actividad asignada.")
+    return activity_id
+
+
+class AssignmentPoints(RootModel):
+    root: list[Assignment] = Field(min_length=1,max_length=20)
+
+
+@router.post("/activities",status_code=201)
+def assign(body: Assignment,user=Depends(supervisor)):
     with connect() as db:
-        if not db.execute("SELECT 1 FROM users WHERE role='worker' AND id=?", (body.worker_id,)).fetchone():
-            raise HTTPException(422, "Selecciona un trabajador válido.")
-        due = body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
-        activity_id = db.execute("""
-            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius,city,department,category,catalog_destination) VALUES (?,?,?,?,?,?,?,?,?,?,1)
-        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius,
-              body.city, body.department, body.category)).lastrowid
-        event(db, activity_id, user["id"], "assignment", "Actividad asignada.")
-    return {"id": activity_id}
+        db.execute("BEGIN IMMEDIATE")
+        return {"id":insert_assignment(db,body,user)}
+
+
+@router.post("/activities/batch",status_code=201)
+def assign_points(body: AssignmentPoints,user=Depends(supervisor)):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        ids=[]
+        for index,stop in enumerate(body.root):
+            try:
+                ids.append(insert_assignment(db,stop,user))
+            except HTTPException as failure:
+                if isinstance(failure.detail,dict) and failure.detail.get("code")=="destination_exists":
+                    failure.detail["point_index"]=index
+                raise
+    return {"ids":ids}
+
 
 @router.post("/activities/{activity_id}/edit")
 def edit(activity_id: int, body: Assignment, user=Depends(supervisor)):

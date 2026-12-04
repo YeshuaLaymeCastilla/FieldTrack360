@@ -63,6 +63,18 @@ def initialize():
             SELECT e.id,e.status,i.resolution,i.closed_at FROM evidence e JOIN incidents i ON i.evidence_id=e.id
             WHERE e.status IN ('valid','rejected') AND i.closed_at IS NOT NULL AND i.resolution IS NOT NULL
         """)
+        shift_columns={row["name"] for row in db.execute("PRAGMA table_info(work_shifts)")}
+        if "field_day" not in shift_columns:
+            db.execute("ALTER TABLE work_shifts ADD COLUMN field_day INTEGER NOT NULL DEFAULT 0")
+        db.execute("""
+            UPDATE work_shifts SET field_day=1,
+                planned_end=strftime('%Y-%m-%dT%H:%M:%SZ',date(planned_start,'-5 hours','+1 day') || ' 05:00:00')
+            WHERE field_day=0 AND title='Jornada de campo' AND finished_at IS NULL
+        """)
+        review_columns={row["name"] for row in db.execute("PRAGMA table_info(evidence_decisions)")}
+        if "confirmed_ms" not in review_columns:
+            db.execute("ALTER TABLE evidence_decisions ADD COLUMN confirmed_ms INTEGER")
+        db.execute("UPDATE evidence_decisions SET confirmed_ms=unixepoch(decided_at)*1000 WHERE confirmed_ms IS NULL")
         for name in ("elena", "marco", "paula"):
             db.execute("""
                 UPDATE users SET username=?

@@ -50,7 +50,7 @@ def start_shift(shift_id: int, user=Depends(worker)):
 
 @router.post("/tracking/{shift_id}/positions")
 def positions(shift_id: int, body: PositionBatch, user=Depends(worker)):
-    return record_batch(shift_id, body, user)
+    return record_batch(shift_id, body, user) | {"transitions":[]}
 
 
 class RouteStop(BaseModel):
@@ -64,4 +64,4 @@ def stop_sharing(shift_id: int, body: RouteStop, user=Depends(worker)):
 
 @router.post("/tracking/{shift_id}/heartbeat")
 def tracking_heartbeat(shift_id: int, body: Signal, user=Depends(worker)):
-    return heartbeat(shift_id,body,user)
+    return heartbeat(shift_id,body,user) | {"transitions":[]}

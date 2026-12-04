@@ -180,3 +180,35 @@ CREATE TABLE IF NOT EXISTS route_incidents (
     kind TEXT NOT NULL,
     PRIMARY KEY(shift_id,at,kind)
 );
+
+CREATE TABLE IF NOT EXISTS activity_route_periods (
+    id INTEGER PRIMARY KEY,
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id) ON DELETE CASCADE,
+    activity_id INTEGER NOT NULL REFERENCES activities(id) ON DELETE CASCADE,
+    start_ms INTEGER NOT NULL,
+    end_ms INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS one_selected_activity_per_shift ON activity_route_periods(shift_id) WHERE end_ms IS NULL;
+CREATE TABLE IF NOT EXISTS route_history_reset (
+    shift_id INTEGER PRIMARY KEY REFERENCES work_shifts(id) ON DELETE CASCADE,
+    cutoff_ms INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS evidence_review_revisions (
+    id INTEGER PRIMARY KEY,
+    evidence_id INTEGER NOT NULL REFERENCES evidence(id) ON DELETE CASCADE,
+    supervisor_id INTEGER NOT NULL REFERENCES users(id),
+    decision TEXT NOT NULL,
+    reason TEXT NOT NULL,
+    decided_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS destination_registry (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    city TEXT NOT NULL,
+    department TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius INTEGER NOT NULL,
+    UNIQUE(name COLLATE NOCASE,city COLLATE NOCASE,department COLLATE NOCASE)
+);

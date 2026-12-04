@@ -68,7 +68,10 @@ def list_shifts(user=Depends(current_user)):
                    COALESCE(x.due_at_close,r.due_utc) AS due_utc,
                    COALESCE(x.status_at_close,r.status) AS status,
                    CASE WHEN x.shift_id IS NULL THEN r.evidence_utc ELSE x.evidence_at_close END AS evidence_utc,
-                   r.status AS current_status,x.reason,x.category,x.photo IS NOT NULL AS has_photo,x.coordination,x.recorded_at,
+                   r.status AS current_status,
+                   (SELECT MIN(p.start_ms) FROM activity_route_periods p WHERE p.shift_id=s.id AND p.activity_id=r.id AND s.started_at IS NOT NULL) AS activity_started_ms,
+                   EXISTS(SELECT 1 FROM activity_route_periods p WHERE p.shift_id=s.id AND p.activity_id=r.id AND p.end_ms IS NULL AND s.finished_at IS NULL AND s.started_at IS NOT NULL) AS is_route_activity,
+                   x.reason,x.category,x.photo IS NOT NULL AS has_photo,x.coordination,x.recorded_at,
                    n.planned_start AS next_start, prior.planned_start AS previous_start,
                    prior_report.coordination AS previous_coordination
             FROM membership link JOIN work_shifts s ON s.id=link.shift_id
@@ -151,6 +154,14 @@ def worker_shift(db, shift_id, user):
     return shift
 
 
+def select_route_activity(db,shift_id,activity_id,at):
+    current=db.execute("SELECT activity_id FROM activity_route_periods WHERE shift_id=? AND end_ms IS NULL",(shift_id,)).fetchone()
+    if current and current["activity_id"]==activity_id:
+        return
+    db.execute("UPDATE activity_route_periods SET end_ms=? WHERE shift_id=? AND end_ms IS NULL",(at,shift_id))
+    db.execute("INSERT INTO activity_route_periods(shift_id,activity_id,start_ms) VALUES (?,?,?)",(shift_id,activity_id,at))
+
+
 @router.post("/shifts/from-activity/{activity_id}")
 def prepare_for_activity(activity_id: int, user=Depends(current_user)):
     if user["role"]!="worker":
@@ -162,17 +173,21 @@ def prepare_for_activity(activity_id: int, user=Depends(current_user)):
         if db.execute("SELECT 1 FROM evidence WHERE activity_id=?",(activity_id,)).fetchone():
             raise HTTPException(409,"La actividad ya tiene evidencia.")
         due=datetime.fromisoformat(activity["due"]).astimezone(PERU_TIME)
-        if due.date()>now.date():
-            raise HTTPException(409,"La actividad está programada para otro día.")
         worker=user["id"]
         existing=db.execute("""
-            SELECT s.id,s.finished_at FROM work_shift_activities a
+            SELECT s.id,s.finished_at,s.started_at,s.planned_start FROM work_shift_activities a
             JOIN work_shifts s ON s.id=a.shift_id WHERE a.activity_id=?
         """,(activity_id,)).fetchone()
         if existing:
             if existing["finished_at"]:
                 raise HTTPException(409,"La jornada de esta actividad ya se cerró.")
+            planned=datetime.fromisoformat(existing["planned_start"]).astimezone(PERU_TIME)
+            if not existing["started_at"] and planned.date()!=now.date():
+                raise HTTPException(409,f"La jornada está programada para el {planned:%d/%m/%Y}.")
+            select_route_activity(db,existing["id"],activity_id,int(now.timestamp()*1000))
             return {"id":existing["id"]}
+        if due.date()>now.date():
+            raise HTTPException(409,"La actividad está programada para otro día.")
         shift=db.execute("""
             SELECT id FROM work_shifts WHERE worker_id=? AND finished_at IS NULL
             AND (started_at IS NOT NULL OR (planned_start<=? AND planned_end>?))
@@ -181,20 +196,18 @@ def prepare_for_activity(activity_id: int, user=Depends(current_user)):
         if shift:
             shift_id=shift["id"]
         else:
-            next_shift=db.execute("""
-                SELECT MIN(planned_start) FROM work_shifts
-                WHERE worker_id=? AND planned_start>?
-            """,(worker,utc(now))).fetchone()[0]
-            end=max(due,now+timedelta(minutes=30))
-            end=min(end,(now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0))
-            if next_shift:
-                end=min(end,datetime.fromisoformat(next_shift))
-            if utc(end)<=utc(now):
-                raise HTTPException(409,"Ya tienes otra jornada programada. Actualiza Jornadas.")
+            end=(now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0)
             shift_id=db.execute("""
-                INSERT INTO work_shifts(worker_id,title,planned_start,planned_end) VALUES (?,?,?,?)
+                INSERT INTO work_shifts(worker_id,title,planned_start,planned_end,field_day) VALUES (?,?,?,?,1)
             """,(worker,"Jornada de campo",utc(now),utc(end))).lastrowid
         db.execute("INSERT INTO work_shift_activities VALUES (?,?)",(shift_id,activity_id))
+        if db.execute("SELECT field_day FROM work_shifts WHERE id=?",(shift_id,)).fetchone()["field_day"]:
+            db.execute("""
+                INSERT OR IGNORE INTO work_shift_activities(shift_id,activity_id)
+                SELECT ?,a.id FROM activities a WHERE a.worker_id=? AND date(a.due,'-5 hours')=?
+                AND NOT EXISTS (SELECT 1 FROM evidence e WHERE e.activity_id=a.id)
+            """,(shift_id,worker,now.date().isoformat()))
+        select_route_activity(db,shift_id,activity_id,int(now.timestamp()*1000))
         event(db,activity_id,worker,"shift_link","Actividad incorporada a jornada de campo.")
         return {"id":shift_id}
 
@@ -215,6 +228,10 @@ def start(shift_id: int, user=Depends(current_user)):
             raise HTTPException(409, "Cierra la jornada activa antes de iniciar otra.")
         now=utc(moment)
         db.execute("UPDATE work_shifts SET started_at=? WHERE id=?", (now, shift_id))
+        if not db.execute("SELECT 1 FROM activity_route_periods WHERE shift_id=?",(shift_id,)).fetchone():
+            linked=db.execute("SELECT activity_id FROM work_shift_activities WHERE shift_id=? LIMIT 2",(shift_id,)).fetchall()
+            if len(linked)==1:
+                select_route_activity(db,shift_id,linked[0]["activity_id"],int(moment.timestamp()*1000))
     return {"at": now}
 
 

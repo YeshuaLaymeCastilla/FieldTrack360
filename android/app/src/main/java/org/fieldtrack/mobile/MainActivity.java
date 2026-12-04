@@ -182,7 +182,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setGeolocationEnabled(false);
-        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.13");
+        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.14");
         String host=Uri.parse(SERVER).getHost();
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -283,6 +283,7 @@ public final class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume();
         foreground=true;
+        RouteService.recordAppState("app_foreground");
         nextRouteCheck=0;
         ensureActiveRoute();
     }
@@ -291,6 +292,11 @@ public final class MainActivity extends Activity {
         foreground=false;
         routeChecks.removeCallbacksAndMessages(null);
         super.onPause();
+    }
+
+    @Override protected void onStop() {
+        RouteService.recordAppState("app_background");
+        super.onStop();
     }
 
     private void ensureActiveRoute() {

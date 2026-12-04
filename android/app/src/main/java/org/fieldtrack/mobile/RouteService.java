@@ -27,6 +27,14 @@ public final class RouteService extends Service implements LocationListener {
     private static final String CHANNEL = "fieldtrack_route";
     private static final String VISITS = "fieldtrack_zones_audible_v3";
     private static volatile int activeShift;
+    private static volatile RouteService active;
+    private final Object eventLock=new Object();
+    private android.content.BroadcastReceiver screenEvents;
+
+    static void recordAppState(String kind) {
+        RouteService service=active;
+        if (service!=null) service.logEvent(kind);
+    }
     private String stopReason="stopped";
     private long serverClock;
     private long elapsedClock;
@@ -68,6 +76,17 @@ public final class RouteService extends Service implements LocationListener {
         serverClock=intent.getLongExtra("server_ms",System.currentTimeMillis());
         elapsedClock=android.os.SystemClock.elapsedRealtime();
         activeShift=shiftId;
+        active=this;
+        screenEvents=new android.content.BroadcastReceiver() {
+            @Override public void onReceive(android.content.Context context,Intent event) {
+                logEvent(Intent.ACTION_SCREEN_OFF.equals(event.getAction()) ? "screen_off" : "screen_on");
+            }
+        };
+        var screenFilter=new android.content.IntentFilter(Intent.ACTION_SCREEN_OFF);
+        screenFilter.addAction(Intent.ACTION_SCREEN_ON);
+        if (android.os.Build.VERSION.SDK_INT>=33)
+            registerReceiver(screenEvents,screenFilter,android.content.Context.RECEIVER_NOT_EXPORTED);
+        else registerReceiver(screenEvents,screenFilter);
         username = intent.getStringExtra("username");
         password = intent.getStringExtra("password");
         intent.removeExtra("password");
@@ -93,16 +112,20 @@ public final class RouteService extends Service implements LocationListener {
 
     private boolean subscribe(String provider) {
         try {
-            if (!locationManager.isProviderEnabled(provider)) return false;
             locationManager.requestLocationUpdates(provider,1000,0,this,Looper.getMainLooper());
-            return true;
+            return locationManager.isProviderEnabled(provider);
         } catch (IllegalArgumentException | SecurityException ignored) {
             return false;
         }
     }
 
-    @Override public void onProviderEnabled(String provider) {}
-    @Override public void onProviderDisabled(String provider) { update("Se desactivó una fuente de ubicación."); }
+    @Override public void onProviderEnabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) logEvent("gps_enabled");
+    }
+    @Override public void onProviderDisabled(String provider) {
+        if (LocationManager.GPS_PROVIDER.equals(provider)) logEvent("gps_disabled");
+        update("Se desactivó una fuente de ubicación.");
+    }
     @Override public void onStatusChanged(String provider, int state, android.os.Bundle extras) {}
 
     @Override public void onLocationChanged(Location location) {
@@ -151,16 +174,18 @@ public final class RouteService extends Service implements LocationListener {
                 lastPing=now;
                 boolean fresh=serverNow()-lastFix<15000;
                 String state=fresh ? (lastMocked ? "mocked" : "online") : "no_gps";
+                JSONArray sent=pendingIncidents();
                 JSONObject reply=api.requestWithRenewal("/api/mobile/tracking/"+shiftId+"/heartbeat",
-                        new JSONObject().put("state",state).put("incidents",pendingIncidents()),username,password);
-                clearIncidents();
+                        new JSONObject().put("state",state).put("incidents",sent),username,password);
+                clearIncidents(sent);
                 notifyTransitions(reply.optJSONArray("transitions"));
                 if (!fresh) update("Conectado · esperando una lectura GPS reciente.");
                 return;
             }
+            JSONArray sent=pendingIncidents();
             JSONObject response = api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",
-                    new JSONObject().put("points",new JSONArray(batch)).put("incidents",pendingIncidents()),username,password);
-            clearIncidents();
+                    new JSONObject().put("points",new JSONArray(batch)).put("incidents",sent),username,password);
+            clearIncidents(sent);
             notifyTransitions(response.optJSONArray("transitions"));
             long sentThrough = batch.get(batch.size() - 1).getLong("captured_at_ms");
             synchronized (queue) {
@@ -193,18 +218,49 @@ public final class RouteService extends Service implements LocationListener {
 
     private android.content.SharedPreferences eventPrefs() { return getSharedPreferences("route-events",MODE_PRIVATE); }
 
-    private JSONArray pendingIncidents() throws org.json.JSONException {
-        JSONArray events=new JSONArray();
-        long network=eventPrefs().getLong("network_"+shiftId,0);
-        long closed=eventPrefs().getLong("closed_"+shiftId,0);
-        if (network>0) events.put(new JSONObject().put("kind","network_lost").put("at",network));
-        if (closed>0) events.put(new JSONObject().put("kind","closed").put("at",closed));
-        return events;
+    private JSONArray lifecycleEvents() {
+        try { return new JSONArray(eventPrefs().getString("device_"+shiftId,"[]")); }
+        catch (org.json.JSONException malformed) { return new JSONArray(); }
     }
 
-    private void clearIncidents() {
-        eventPrefs().edit().remove("network_"+shiftId).remove("closed_"+shiftId).apply();
-        networkLostAt=0;
+    private void logEvent(String kind) {
+        if (ended.get() || shiftId<=0) return;
+        synchronized (eventLock) {
+            JSONArray events=lifecycleEvents();
+            try {
+                events.put(new JSONObject().put("kind",kind).put("at",serverNow()/1000));
+                if (events.length()>150) events.remove(0);
+                eventPrefs().edit().putString("device_"+shiftId,events.toString()).apply();
+            } catch (org.json.JSONException ignored) { /* Event is optional telemetry. */ }
+        }
+    }
+
+    private JSONArray pendingIncidents() throws org.json.JSONException {
+        synchronized (eventLock) {
+            JSONArray events=new JSONArray();
+            long network=eventPrefs().getLong("network_"+shiftId,0);
+            long closed=eventPrefs().getLong("closed_"+shiftId,0);
+            if (network>0) events.put(new JSONObject().put("kind","network_lost").put("at",network));
+            if (closed>0) events.put(new JSONObject().put("kind","closed").put("at",closed));
+            JSONArray lifecycle=lifecycleEvents();
+            for (int i=0;i<lifecycle.length() && events.length()<20;i++) events.put(lifecycle.getJSONObject(i));
+            return events;
+        }
+    }
+
+    private void clearIncidents(JSONArray sent) {
+        synchronized (eventLock) {
+            int remove=0;
+            for (int i=0;i<sent.length();i++) {
+                String type=sent.optJSONObject(i).optString("kind");
+                if (!"network_lost".equals(type) && !"closed".equals(type)) remove++;
+            }
+            JSONArray lifecycle=lifecycleEvents();
+            while (remove-->0 && lifecycle.length()>0) lifecycle.remove(0);
+            eventPrefs().edit().remove("network_"+shiftId).remove("closed_"+shiftId)
+                    .putString("device_"+shiftId,lifecycle.toString()).apply();
+            networkLostAt=0;
+        }
     }
 
     private void notifyTransitions(JSONArray transitions) {
@@ -284,6 +340,8 @@ public final class RouteService extends Service implements LocationListener {
     @Override public void onDestroy() {
         ended.set(true);
         activeShift=0;
+        if (active==this) active=null;
+        if (screenEvents!=null) unregisterReceiver(screenEvents);
         if (locationManager != null) locationManager.removeUpdates(this);
         synchronized (queue) { queue.clear(); }
         if (api != null) network.execute(() -> {

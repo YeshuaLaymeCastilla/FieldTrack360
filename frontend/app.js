@@ -8,6 +8,7 @@ const content = byId("content");
 const auditFilters = { worker: "", period: "all", status: "", incident: "", search: "", from: "", to: "" };
 const state = { user: null, tab: "FieldTrack", id: null, ...auditFilters };
 let auditRows = [];
+let auditShifts = [];
 let fieldRows = [];
 let fieldWorkers = [];
 let savedPlaces = [];
@@ -73,7 +74,9 @@ async function api(path, body, {signal} = {}) {
       error.outdatedServer = true;
       throw error;
     }
-    throw new Error(message || "No se pudo completar la operación.");
+    const failure=new Error(message?.message || message || "No se pudo completar la operación.");
+    failure.detail=data.detail;
+    throw failure;
   }
   return data;
 }
@@ -163,7 +166,7 @@ function assignForm(workers, activity=null) {
       <label>Fecha límite (hora del Perú)<input type="datetime-local" name="due" value="${activity ? localDue.format(new Date(activity.due_utc)).replace(" ","T") : ""}" required></label>
       <input name="lat" type="hidden" value="${activity?.lat ?? ""}">
       <input name="lon" type="hidden" value="${activity?.lon ?? ""}">
-      <label>Radio (m)<input name="radius" type="number" min="10" max="10000" value="${activity?.radius ?? 10}" required></label>
+      <label>Radio (m)<input name="radius" type="number" min="1" max="10" value="${Math.min(10,Math.max(1,activity?.radius ?? 10))}" required></label>
 
     </div>
     <div class="actions"><button type="button" class="secondary" data-map>Elegir punto en el mapa</button>
@@ -219,6 +222,9 @@ const quickReasons = {
 
 function photoCard(photo, index) {
   const final=photo.final_decision;
+  const until=photo.editable_until ? photo.editable_until : 0;
+  const editable=!final || Date.now()<until;
+  const revisions=photo.review_history ?? [];
   return `<details class="evidence proof-review" data-proof-card="${photo.id}">
     <summary><span class="badge ${photo.status}">${decisions[photo.status]}</span> <small>${date(photo.created_at)}</small></summary>
     <img src="/api/evidence/${photo.id}/photo" alt="Fotografía de la actividad" loading="lazy">
@@ -229,16 +235,19 @@ function photoCard(photo, index) {
     ${notesMarkup(photo.notes,true)}
     ${final ? `<section class="decision-history"><h3>Historial de decisión</h3>
       <p><strong>${final==="valid"?"Actividad aprobada":"Actividad rechazada"}</strong> · ${date(photo.decided_at)} (hora del Perú)
-      ${photo.decided_by ? " · "+safe(photo.decided_by):""}</p><p>${safe(photo.final_reason)}</p></section>` :
-      index===0 ? `<form data-form="review" data-id="${photo.id}">
+      ${photo.decided_by ? " · "+safe(photo.decided_by):""}</p><p>${safe(photo.final_reason)}</p>
+      ${revisions.length>1 ? '<ul>'+revisions.map(item=>`<li>${date(item.decided_at)} · ${item.decision==="valid"?"Aprobada":"Rechazada"} · ${safe(item.name)} · ${safe(item.reason)}</li>`).join("")+'</ul>' : ""}
+      <small>${editable?"Editable hasta "+date(until)+" (hora del Perú)":"Plazo de edición cerrado"}</small></section>` : ""}
+    ${index===0 && editable ? `<form data-form="review" data-id="${photo.id}" data-until="${until}">
+      <input type="hidden" name="revision" value="${photo.revision ?? 0}">
       <div class="actions quick-review">
         <button type="button" class="decision-approve" data-reason="valid">Aprobar</button>
         <button type="button" class="secondary" data-reason="mismatch">La ubicación no coincide</button>
         <button type="button" class="secondary" data-reason="outside">Foto fuera de zona</button>
       </div>
       <label>Decisión<select name="decision" required><option value="">Seleccionar</option>
-      <option value="valid">Aprobar</option><option value="rejected">Rechazar</option></select></label>
-      <label>Motivo o comentario<textarea name="text" maxlength="600" required></textarea></label>
+      <option value="valid" ${final==="valid"?"selected":""}>Aprobar</option><option value="rejected" ${final==="rejected"?"selected":""}>Rechazar</option></select></label>
+      <label>Motivo o comentario<textarea name="text" maxlength="600" required>${safe(photo.final_reason)}</textarea></label>
       <button>Guardar decisión</button></form>`:""}</details>`;
 }
 
@@ -415,7 +424,15 @@ function cards(rows) {
     '<p class="panel muted">No hay actividades para este filtro.</p>';
 }
 
+function paintAuditShifts() {
+  const panel=byId("audit-shifts");
+  if (!panel) return;
+  const rows=state.worker ? auditShifts.filter(shift=>String(shift.worker_id)===String(state.worker)) : auditShifts;
+  panel.innerHTML=shiftSummary(rows);
+}
+
 function paintAudit() {
+  paintAuditShifts();
   const visible = auditResults(auditRows);
   const panel = byId("audit-results");
   const markup = metrics(visible) + auditCharts(visible) + `<h2>Actividades (${visible.length})</h2>` + auditTable(visible);
@@ -496,9 +513,6 @@ async function render() {
       ${workers.map(worker => `<option value="${worker.id}" ${String(worker.id) === shiftFilters.person ? "selected" : ""}>${safe(worker.name)}</option>`).join("")}</select></label>` : "";
     content.innerHTML = (isSupervisor() ? shiftPlan(workers, safe) : "") +
       `<div class="panel fields"><label>Fecha de jornada (hora del Perú)<input type="date" id="shift-day" value="${safe(shiftFilters.day)}"></label>${people}</div><div id="shift-results"></div>`;
-    if (android && !isSupervisor()) {
-      content.insertAdjacentHTML("beforeend",'<p><button type="button" class="secondary" data-test-route-sound>Probar aviso de llegada</button></p>');
-    }
     if (isSupervisor()) renderShiftChoices();
     paintShifts();
     return;
@@ -510,8 +524,9 @@ async function render() {
     paintAudit();
     try {
       const data = await api("/api/shifts");
-      content.insertAdjacentHTML("beforeend", '<section class="panel"><h2>Jornadas de reparto</h2><p class="muted">Indicadores de todas las jornadas.</p>' +
-        shiftSummary(data.shifts) + '<button class="secondary" data-tab="Jornadas">Ver jornadas</button></section>');
+      content.insertAdjacentHTML("beforeend", '<section class="panel"><h2>Jornadas de reparto</h2><div id="audit-shifts"></div>' + '<button class="secondary" data-tab="Jornadas">Ver jornadas</button></section>');
+      auditShifts=data.shifts;
+      paintAuditShifts();
     } catch (error) {
       if (!error.outdatedServer) throw error;
       const message = document.createElement("p");
@@ -536,6 +551,12 @@ async function render() {
 }
 
 async function refreshVisible() {
+  document.querySelectorAll('form[data-form="review"][data-until]').forEach(form=>{
+    if (Number(form.dataset.until)>0 && Date.now()>=Number(form.dataset.until)) {
+      form.hidden=true;
+      if (pendingReview?.form===form) byId("decision-dialog").close();
+    }
+  });
   document.querySelectorAll("[data-shift-deadline]").forEach(warning => {
     warning.hidden=Date.now()<=Date.parse(warning.dataset.shiftDeadline);
   });
@@ -580,9 +601,10 @@ async function refreshVisible() {
       shiftTime=data.server_time;
       paintShifts();
     } else {
-      const [rows,items]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : []]);
+      const [rows,items,shiftsData]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : [],
+        audit && byId("audit-shifts") ? api("/api/shifts") : null]);
       if (state.user!==user || busy || !(audit || field).isConnected) return;
-      if (audit) { auditRows=rows; paintAudit(); }
+      if (audit) { auditRows=rows; if (shiftsData) auditShifts=shiftsData.shifts; paintAudit(); }
       else { fieldRows=rows; paintField(); paintNotifications(items); }
     }
   } catch {
@@ -638,6 +660,20 @@ async function focusAssignmentRegion(form,map,status) {
     status.textContent="No se pudo centrar el mapa. Puedes moverlo o elegir un destino guardado.";
   }
 }
+function chooseSavedDestination(name) {
+  return new Promise(resolve=>{
+    const dialog=document.createElement("dialog");
+    dialog.setAttribute("aria-labelledby","duplicate-destination-title");
+    dialog.innerHTML=`<h2 id="duplicate-destination-title">Destino ya guardado</h2>
+      <p>Ya existe «${safe(name)}» para esta ciudad. Puedes usar su ubicación o reemplazarla en el catálogo.</p>
+      <form method="dialog" class="actions"><button value="existing">Usar ubicación guardada</button>
+      <button value="replace">Reemplazar con este punto</button><button class="secondary" value="cancel">Cancelar</button></form>`;
+    document.body.append(dialog);
+    dialog.addEventListener("close",()=>{ const choice=dialog.returnValue; dialog.remove(); resolve(choice); },{once:true});
+    dialog.showModal();
+  });
+}
+
 function openAssignmentMap(form) {
   const container = byId("assignment-map");
   const status = byId("map-status");
@@ -765,7 +801,7 @@ byId("workspace").onclick = event => {
   } else if (button.dataset.startActivity) {
     run(async()=>{
       const shift=await api(`/api/shifts/from-activity/${Number(button.dataset.startActivity)}`,{});
-      if (android) { native("start",shift.id); return; }
+      if (android) { native("start",shift.id); await render(); return; }
       await api(`/api/shifts/${shift.id}/start`,{});
       await toggleSharing(shift.id,api);
       await render();
@@ -839,14 +875,6 @@ content.onchange = event => {
     if (place) pickDestination(event.target.form,place);
     return;
   }
-  if (event.target.name==="destination" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
-    const form=event.target.form;
-    const exact=savedPlaces.filter(p=>searchKey(p.name)===searchKey(event.target.value));
-    const sameCity=exact.filter(p=>p.city && searchKey(p.city)===searchKey(form.elements.city.value));
-    const matches=sameCity.length ? sameCity : exact;
-    if (matches.length===1) pickDestination(form,matches[0]);
-    return;
-  }
   if (event.target.name==="city" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
     openAssignmentMap(event.target.form);
     event.target.form.dispatchEvent(new Event("destination-region"));
@@ -905,8 +933,26 @@ content.onsubmit = event => {
       }
       case "assign":
       case "edit":
-        if (!fields.lat || !fields.lon) throw new Error("Marca el destino en el mapa o selecciona un lugar guardado.");
-        await api(form.dataset.form==="edit" ? path+"/edit" : "/api/activities", { ...fields, due: fields.due + ":00-05:00" });
+        if (!fields.lat || !fields.lon) {
+          const saved=savedPlaces.find(place=>searchKey(place.name)===searchKey(fields.destination) &&
+            searchKey(place.city)===searchKey(fields.city) && searchKey(place.department)===searchKey(fields.department));
+          if (!saved || form.dataset.form==="edit") throw new Error("Marca el destino en el mapa o selecciona un lugar guardado.");
+          const choice=await chooseSavedDestination(fields.destination);
+          if (choice==="replace") throw new Error("Marca el punto nuevo en el mapa y vuelve a guardar.");
+          if (choice!=="existing") return;
+          Object.assign(fields,{lat:saved.lat,lon:saved.lon,catalog_choice:"existing"});
+        }
+        {
+          const endpoint=form.dataset.form==="edit" ? path+"/edit" : "/api/activities";
+          const payload={...fields,due:fields.due+":00-05:00"};
+          try { await api(endpoint,payload); }
+          catch(error) {
+            if (error.detail?.code!=="destination_exists") throw error;
+            const choice=await chooseSavedDestination(fields.destination);
+            if (choice!=="existing" && choice!=="replace") return;
+            await api(endpoint,{...payload,catalog_choice:choice});
+          }
+        }
         break;
       case "proof":
       case "evidence-note": {
@@ -917,7 +963,7 @@ content.onsubmit = event => {
         return;
       }
       case "review": {
-        pendingReview={id:form.dataset.id,activity:state.id,form,fields:{...fields,confirmed:true}};
+        pendingReview={id:form.dataset.id,activity:state.id,form,fields:{...fields,revision:Number(fields.revision),confirmed:true}};
         const dialog=byId("decision-dialog");
         byId("decision-summary").textContent=fields.decision==="valid"?"Vas a aprobar esta entrega.":"Vas a rechazar esta entrega.";
         byId("decision-reason").textContent=fields.text;

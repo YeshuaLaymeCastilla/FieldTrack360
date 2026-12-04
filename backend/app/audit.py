@@ -1,6 +1,7 @@
 import csv
 import json
 import os
+import time
 from io import StringIO
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -22,6 +23,7 @@ class Message(BaseModel):
 class Review(Message):
     decision: Literal["valid", "rejected"]
     confirmed: Literal[True]
+    revision: int = 0
 
 
 @router.get("/activities/{activity_id}")
@@ -42,6 +44,8 @@ def detail(activity_id: int, user=Depends(current_user)):
                    EXISTS(SELECT 1 FROM evidence_originals o WHERE o.evidence_id=e.id) AS has_original,
                    e.sha256,i.closed_at,i.resolution,i.evidence_id IS NOT NULL AS has_incident,
                    d.decision AS final_decision,d.reason AS final_reason,d.decided_at,
+                   d.confirmed_ms+172800000 AS editable_until,
+                   (SELECT COUNT(*) FROM evidence_review_revisions x WHERE x.evidence_id=e.id) AS revision,
                    reviewer.name AS decided_by
             FROM evidence e LEFT JOIN incidents i ON i.evidence_id=e.id
             LEFT JOIN evidence_decisions d ON d.evidence_id=e.id
@@ -53,6 +57,10 @@ def detail(activity_id: int, user=Depends(current_user)):
             photo["flags"] = json.loads(photo["flags"])
             if photo["distance"] < 0:
                 photo["lat"] = photo["lon"] = photo["distance"] = None
+            photo["review_history"]=[dict(row) for row in db.execute("""
+                SELECT r.decision,r.reason,r.decided_at,u.name FROM evidence_review_revisions r
+                JOIN users u ON u.id=r.supervisor_id WHERE r.evidence_id=? ORDER BY r.id DESC
+            """,(photo["id"],))]
             photo["notes"] = notes_for(db,photo["id"],True)
         seen = db.execute("""
             SELECT opened_at FROM activity_views WHERE activity_id=? AND worker_id=?
@@ -102,11 +110,34 @@ def review(evidence_id: int, body: Review, user=Depends(supervisor)):
         if db.execute("SELECT 1 FROM evidence WHERE activity_id=? AND id>? LIMIT 1",
                       (row["activity_id"],evidence_id)).fetchone():
             raise HTTPException(409,"Revisa la evidencia más reciente de la actividad.")
-        if db.execute("SELECT 1 FROM evidence_decisions WHERE evidence_id=?", (evidence_id,)).fetchone():
-            raise HTTPException(409,"La decisión ya se confirmó y no se puede editar.")
+        previous=db.execute("""
+            SELECT confirmed_ms+172800000 AS deadline FROM evidence_decisions WHERE evidence_id=?
+        """,(evidence_id,)).fetchone()
+        count=db.execute("SELECT COUNT(*) FROM evidence_review_revisions WHERE evidence_id=?",(evidence_id,)).fetchone()[0]
+        if body.revision!=count:
+            raise HTTPException(409,"Otra revisión cambió la decisión. Abre la actividad nuevamente.")
+        now_ms=time.time_ns()//1000000
+        if previous:
+            if count==0 and now_ms<previous["deadline"]:
+                db.execute("""
+                    INSERT INTO evidence_review_revisions(evidence_id,supervisor_id,decision,reason,decided_at)
+                    SELECT evidence_id,supervisor_id,decision,reason,decided_at FROM evidence_decisions
+                    WHERE evidence_id=? AND supervisor_id IS NOT NULL
+                """,(evidence_id,))
+            changed=db.execute("""
+                UPDATE evidence_decisions SET supervisor_id=?,decision=?,reason=?
+                WHERE evidence_id=? AND ?<confirmed_ms+172800000
+            """,(user["id"],body.decision,body.text,evidence_id,now_ms)).rowcount
+            if not changed:
+                raise HTTPException(409,"Vencieron las 48 horas para editar esta decisión.")
+        else:
+            db.execute("""
+                INSERT INTO evidence_decisions(evidence_id,supervisor_id,decision,reason,confirmed_ms)
+                VALUES (?,?,?,?,?)
+            """,(evidence_id,user["id"],body.decision,body.text,now_ms))
         db.execute("""
-            INSERT INTO evidence_decisions(evidence_id,supervisor_id,decision,reason)
-            VALUES (?,?,?,?)
+            INSERT INTO evidence_review_revisions(evidence_id,supervisor_id,decision,reason,decided_at)
+            VALUES (?,?,?,?,strftime('%Y-%m-%dT%H:%M:%SZ','now'))
         """,(evidence_id,user["id"],body.decision,body.text))
         db.execute("UPDATE evidence SET status=? WHERE id=?",(body.decision,evidence_id))
         db.execute("""

@@ -83,7 +83,7 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
     const actual = shift.started_at ? clockSpan(Date.parse(shift.finished_at || now) - Date.parse(shift.started_at)) : "—";
     const budget = clockSpan(Date.parse(shift.planned_end) - Date.parse(shift.planned_start));
     const schedule = shift.finished_at ? (shift.finished_at <= shift.planned_end ? "Cerrada en plazo" : "Cerrada fuera de plazo")
-      : (active ? (now > shift.planned_end ? "En curso · plazo vencido" : "En curso") : "Programada");
+      : (active ? (!shift.field_day && now > shift.planned_end ? "En curso · plazo vencido" : "En curso") : "Programada");
     const missing = shift.activities.filter(activity => supervisor ? activity.status !== "valid" : activity.status === "pending");
     const completed = shift.activities.length - missing.length;
     const percent = shift.activities.length ? Math.round(100 * completed / shift.activities.length) : 0;
@@ -91,15 +91,16 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
     peruDate.setUTCDate(peruDate.getUTCDate() + 1);
     const earliest = peruDate.toISOString().slice(0, 10) + "T00:00";
     const controls = !supervisor && !shift.finished_at ? (active ? closureForm(shift, missing, escape) :
-      `<button data-shift="${shift.id}" data-action="start">Comenzar ruta</button>`) : "";
+      shift.activities.length===1 ? `<button data-start-activity="${shift.activities[0].id}">Comenzar ruta</button>` :
+      '<p>Selecciona la actividad que vas a iniciar.</p>' ) : "";
     const localDate=new Date(Date.parse(shift.planned_start)-5*3600000).toISOString().slice(0,16);
     const hours=(Date.parse(shift.planned_end)-Date.parse(shift.planned_start))/3600000;
-    const timing=supervisor && !shift.finished_at ? `<details><summary>Editar horario</summary>
+    const timing=supervisor && !shift.field_day && !shift.finished_at ? `<details><summary>Editar horario</summary>
       <form data-form="shift-timing" data-shift-id="${shift.id}">
       <label>Salida programada (hora del Perú)<input name="start" type="datetime-local" value="${localDate}" required></label>
       <label>Horas de jornada<input name="hours" type="number" step="any" min=".5" max="24" value="${hours}" required></label>
       <button>Guardar horario</button></form></details>`:"";
-    const alert = active && missing.length ? `<p role="status" class="shift-warning" data-shift-deadline="${shift.planned_end}" ${now <= shift.planned_end ? "hidden" : ""}>
+    const alert = active && !shift.field_day && missing.length ? `<p role="status" class="shift-warning" data-shift-deadline="${shift.planned_end}" ${now <= shift.planned_end ? "hidden" : ""}>
       Venció el plazo de la jornada. Quedan ${missing.length} entregas sin completar. Documenta qué pasó antes de cerrar.</p>` : "";
     const timeline = shift.activities.map(activity => `<li class="${activity.previous_start || activity.next_start ? "carried-stop" : ""}">
       <div class="split"><strong>${escape(activity.title)}</strong>${badge(activity.status)}</div>
@@ -109,16 +110,20 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
         ${activity.has_photo ? `<a href="/api/shifts/${shift.id}/exceptions/${activity.id}/photo" target="_blank" rel="noopener">Ver foto</a>` : ""}</p>` : ""}
       ${activity.next_start ? `<p class="carry-label">Reprogramada al ${time(activity.next_start)}. ${escape(activity.coordination)}</p>` : ""}
       ${supervisor && activity.reason && !activity.next_start && activity.current_status !== "valid" ? rescheduleForm(shift, activity, earliest) : ""}
+      ${activity.activity_started_ms ? `<p><small>Inicio de la actividad: ${time(activity.activity_started_ms)}</small></p>` : ""}
+      ${!supervisor && !shift.finished_at && shift.activities.length>1 && activity.status==="pending"
+        ? activity.is_route_activity ? '<span class="badge valid">Actividad en ruta</span>'
+          : `<button type="button" data-start-activity="${activity.id}">Comenzar ruta</button>` : ""}
       <button class="secondary" data-shift-activity="${activity.id}">Abrir actividad</button></li>`).join("");
     return `<article class="panel shift-card"><div class="split"><div><h2>${escape(shift.title)}</h2>
       <p class="muted">${escape(shift.worker)} · ${time(shift.planned_start)}</p></div><span class="badge">${schedule}</span></div>
       <p class="shift-progress"><strong>${percent}% completado</strong> · ${completed} de ${shift.activities.length} entregas · ${missing.length} sin completar</p>
       <progress value="${completed}" max="${shift.activities.length || 1}" aria-label="Entregas completadas"></progress>
       <dl><div><dt>Salida programada</dt><dd>${time(shift.planned_start)}</dd></div>
-      <div><dt>Hora límite</dt><dd>${time(shift.planned_end)}</dd></div>
+      ${shift.field_day?"":`<div><dt>Hora límite</dt><dd>${time(shift.planned_end)}</dd></div>`}
       <div><dt>Salida real</dt><dd>${time(shift.started_at)}</dd></div>
       <div><dt>Cierre real</dt><dd>${time(shift.finished_at)}</dd></div>
-      <div><dt>Planificada</dt><dd>${budget}</dd></div><div><dt>Duración real</dt><dd>${actual}</dd></div></dl>
+      ${shift.field_day?"":`<div><dt>Planificada</dt><dd>${budget}</dd></div>`}<div><dt>Duración real</dt><dd>${actual}</dd></div></dl>
       ${timing}${alert}${active && !supervisor && !android ? `<div class="panel"><button class="secondary" data-share-position="${shift.id}">Compartir ubicación</button><p class="muted" role="status">Ubicación sin compartir.</p></div>` : ""}${controls}<details class="shift-stops" ${!shift.finished_at || shift.activities.some(activity => activity.reason) ? "open" : ""}>
       <summary>Actividades de la jornada (${shift.activities.length})</summary><ul>${timeline}</ul></details></article>`;
   }).join("") || '<p class="panel muted">No hay jornadas para esta selección.</p>';

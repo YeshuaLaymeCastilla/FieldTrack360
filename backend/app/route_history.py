@@ -31,13 +31,28 @@ def readable_readings(db, shift_id, points, now):
 
 
 def activity_fences(db, shift_id):
-    return [dict(row) for row in db.execute("""
+    fences=[dict(row) for row in db.execute("""
         SELECT a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius,
                1000*max(unixepoch(a.created_at),coalesce(unixepoch(s.started_at),0)) AS created_at_ms
         FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
         JOIN work_shifts s ON s.id=link.shift_id
         WHERE link.shift_id=? ORDER BY a.due,a.id
     """,(shift_id,))]
+    periods={}
+    for row in db.execute("SELECT activity_id,start_ms,end_ms FROM activity_route_periods WHERE shift_id=? ORDER BY start_ms",(shift_id,)):
+        periods.setdefault(row["activity_id"],[]).append((row["start_ms"],row["end_ms"]))
+    for fence in fences:
+        overlaps=any(other["id"]!=fence["id"] and
+                     distance_m(fence["lat"],fence["lon"],other["lat"],other["lon"])<=fence["radius"]+other["radius"]
+                     for other in fences)
+        fence["periods"]=periods.get(fence["id"],[]) if overlaps else [(fence["created_at_ms"],None)]
+    return fences
+
+
+def attributed_visits(fence,points):
+    for start,end in fence["periods"]:
+        window=(point for point in points if start<=point["captured_at_ms"] and (end is None or point["captured_at_ms"]<end))
+        yield from visit_events(fence,window)
 
 
 def visit_events(fence, points):
@@ -102,8 +117,12 @@ def saved_places(user=Depends(supervisor)):
             WITH locations AS (
                 SELECT id,name,category,lat,lon,radius,'' AS city,'' AS department,1 AS preferred FROM saved_places
                 UNION ALL
+                SELECT -2000000000-id,name,'Otro',lat,lon,radius,city,department,2 FROM destination_registry
+                UNION ALL
                 SELECT -id,trim(destination),'Otro',lat,lon,radius,city,department,0
-                FROM activities WHERE catalog_destination=1 AND trim(destination)<>''
+                FROM activities a WHERE catalog_destination=1 AND trim(destination)<>''
+                AND NOT EXISTS (SELECT 1 FROM destination_registry d WHERE d.name=a.destination COLLATE NOCASE
+                    AND d.city=a.city COLLATE NOCASE AND d.department=a.department COLLATE NOCASE)
             ), ranked AS (
                 SELECT *,row_number() OVER (
                     PARTITION BY lower(trim(name)),round(lat,5),round(lon,5)
@@ -181,7 +200,7 @@ def route(shift_id: int, day: date, response: Response, user=Depends(supervisor)
                 if not any(event["at"]==stamp and event["kind"]=="offline" for event in incidents):
                     incidents.append({"at":stamp,"kind":"offline"})
     for fence in fences:
-        fence["visits"]=[v for v in visit_events(fence,readings)
+        fence["visits"]=[v for v in attributed_visits(fence,readings)
                          if (v["exit_at"] or v["signal_lost_at"] or until) >= since]
     points=[p for p in readings if p["captured_at_ms"]>=since]
     # Retain endpoints and keep responses bounded for long routes.

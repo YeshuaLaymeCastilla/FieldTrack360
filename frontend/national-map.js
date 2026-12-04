@@ -147,7 +147,7 @@ export async function openNational(content,api,safe,trailSegments) {
   const el=get("national-map");
   const notice=get("national-notice");
   const day=get("national-day");
-  const today=dayFormat.format(new Date());
+  let today=dayFormat.format(new Date());
   day.value=today;
   day.min=dayFormat.format(new Date(Date.now()-30*86400000));
   let map;
@@ -181,9 +181,9 @@ export async function openNational(content,api,safe,trailSegments) {
   loadPlaces().catch(error=>{if(el.isConnected) notice.textContent=error.message;});
   const showable = () => historyMode ? (archive ? [archive] : []) :
     selected === null ? routes : routes.filter(route=>route.worker_id===selected);
-  const activeShift = () => historyMode ? archive?.id : routes.find(r=>r.worker_id===selected)?.id;
+  const activeShift = () => historyMode ? archive?.id : routes.find(r=>r.worker_id===selected)?.history_shift_id;
   const shownFences=()=>historyMode ? archive?.geofences ?? [] : showable().flatMap(route=>{
-    const verified=archive?.id===route.id ? archive.geofences : [];
+    const verified=archive?.id===route.history_shift_id ? archive.geofences : [];
     const visits=new Map(verified.map(fence=>[fence.id,fence.visits]));
     return (route.geofences ?? []).map(fence=>({...fence,visits:visits.get(fence.id) ?? []}));
   });
@@ -238,13 +238,55 @@ export async function openNational(content,api,safe,trailSegments) {
   map.on("load",updateLayers);
   get("national-country").onclick=()=>map.fitBounds(PERU,{padding:20,duration:550});
   get("national-fit").onclick=fit;
-  get("national-clear").onclick=async () => {
-    if (!confirm("¿Limpiar el mapa en vivo? El historial archivado se conserva.")) return;
-    try {
-      await api("/api/tracking/clear",{});
-      snapshot=undefined;
-      poll();
-    } catch (error) { notice.textContent=error.message; }
+  get("national-clear").hidden=true;
+  let audio;
+  let soundEnabled=false;
+  let firstSnapshot=true;
+  const heard=new Map();
+  const soundControl=document.createElement("button");
+  soundControl.type="button";
+  soundControl.className="secondary";
+  soundControl.textContent="Activar sonido del mapa";
+  soundControl.setAttribute("aria-pressed","false");
+  get("national-clear").after(soundControl);
+
+  function playCrossing(kind,delay=0) {
+    if (audio?.state!=="running" || document.hidden || !el.isConnected) return;
+    const frequencies=kind==="exit" ? [830,620] : [690,1040];
+    frequencies.forEach((frequency,index)=>{
+      const time=audio.currentTime+delay+index*.145;
+      const tone=audio.createOscillator();
+      const volume=audio.createGain();
+      tone.type="triangle";
+      tone.frequency.value=frequency;
+      volume.gain.setValueAtTime(0,time);
+      volume.gain.linearRampToValueAtTime(.32,time+.018);
+      volume.gain.exponentialRampToValueAtTime(.001,time+.21);
+      tone.connect(volume).connect(audio.destination);
+      tone.start(time);
+      tone.stop(time+.22);
+    });
+  }
+
+  soundControl.onclick=async()=>{
+    if (soundEnabled) {
+      soundEnabled=false;
+      soundControl.textContent="Activar sonido del mapa";
+    } else {
+      try {
+        const AudioEngine=window.AudioContext ?? window.webkitAudioContext;
+        audio ??= new AudioEngine();
+        await audio.resume();
+        soundEnabled=audio.state==="running";
+        if (soundEnabled) {
+          soundControl.textContent="Silenciar sonido del mapa";
+          playCrossing("entry");
+        } else notice.textContent="El navegador mantiene el audio bloqueado.";
+      } catch {
+        notice.textContent="El navegador no pudo iniciar el audio.";
+      }
+    }
+    soundControl.setAttribute("aria-pressed",String(soundEnabled));
   };
 
   function paintParadas() {
@@ -261,13 +303,16 @@ export async function openNational(content,api,safe,trailSegments) {
       ${lateOrder ? '<span class="badge observed">Visitada fuera del orden previsto</span>' : ""}
       ${fence.visits.length ? '<ul>'+fence.visits.map(visit=>{
         const duration=Math.floor(((visit.exit_at || visit.signal_lost_at || visit.entry_at)-visit.entry_at)/60000);
-        const result=visit.exit_at ? `Salida ${visitTime(visit.exit_at)} · ${duration} min` :
+        const result=visit.exit_at ? `Salida ${visitTime(visit.exit_at)} · ${duration ? duration+" min" : Math.floor((visit.exit_at-visit.entry_at)/1000)+" s"}` :
           visit.signal_lost_at ? "Señal interrumpida" : "Sin salida confirmada";
         return `<li>Entrada ${visitTime(visit.entry_at)} · ${result}</li>`;
       }).join("")+"</ul>" : '<p class="muted">Sin entrada confirmada.</p>'}</article>`;
     });
     const labels={offline:"Sin contacto con el teléfono",reconnected:"Conexión recuperada",closed:"App cerrada",
-      stopped:"Ubicación detenida",closed:"App cerrada",network_lost:"El teléfono perdió la conexión",no_gps:"Teléfono conectado, sin GPS",gps_restored:"Lecturas GPS recuperadas"};
+      stopped:"Ubicación detenida",closed:"App cerrada",network_lost:"El teléfono perdió la conexión",no_gps:"Teléfono conectado, sin GPS",gps_restored:"Lecturas GPS recuperadas",screen_off:"Pantalla apagada",
+      screen_on:"Pantalla encendida",app_background:"App en segundo plano",app_foreground:"App visible",
+      gps_disabled:"GPS desactivado",gps_enabled:"GPS activado",mocked:"Android detectó ubicación simulada",
+      gps_jump:"Salto de ubicación descartado",bad_clock:"Hora de captura fuera de rango"};
     const timeline=(archive?.incidents ?? []).map(event=>`<li>${visitTime(event.at*1000)} · ${safe(labels[event.kind] ?? event.kind)}</li>`).join("");
     const history=timeline ? '<h4>Historial de conexión</h4><ul>'+timeline+'</ul>' : '';
     area.innerHTML=(stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "")+history;
@@ -369,7 +414,26 @@ export async function openNational(content,api,safe,trailSegments) {
       if (snapshot===digest && poll.tick===coarsenedTime) return;
       snapshot=digest;
       poll.tick=coarsenedTime;
+      const now=result.server_ms ?? Date.now();
+      const currentDay=dayFormat.format(new Date(now));
+      if (today!==currentDay && !historyMode) {
+        today=currentDay;
+        day.value=today;
+        archive=null;
+        poll.detailAt=0;
+      }
       routes=result.routes;
+      for (const [key,stamp] of heard) if (now-stamp>300000) heard.delete(key);
+      const crossings=routes.flatMap(route=>route.transitions ?? []).sort((a,b)=>a.at_ms-b.at_ms);
+      const fresh=crossings.filter(event=>!heard.has(event.id));
+      for (const event of fresh) heard.set(event.id,now);
+      if (!firstSnapshot && soundEnabled && fresh.length) {
+        fresh.filter(event=>now-event.at_ms<15000).forEach((event,index)=>{
+          playCrossing(event.kind,index*.42);
+          notice.textContent=(event.kind==="exit"?"Salida: ":"Llegada: ")+event.name;
+        });
+      }
+      firstSnapshot=false;
       const rows=routes.map(route=>{
         const p=route.points.at(-1);
         const status={live:"En vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",closed:"App cerrada",
@@ -401,7 +465,7 @@ export async function openNational(content,api,safe,trailSegments) {
   }
   paintParadas();
   const timer=setInterval(poll,1000);
-  cleanup=()=>{clearInterval(timer);map.remove();};
+  cleanup=()=>{clearInterval(timer);audio?.close().catch(()=>{});map.remove();};
   poll();
   return true;
 }
