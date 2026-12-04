@@ -20,7 +20,8 @@ class Message(BaseModel):
 
 
 class Review(Message):
-    decision: Literal["valid", "observed", "rejected"]
+    decision: Literal["valid", "rejected"]
+    confirmed: Literal[True]
 
 
 @router.get("/activities/{activity_id}")
@@ -39,9 +40,13 @@ def detail(activity_id: int, user=Depends(current_user)):
         photos = [dict(row) for row in db.execute("""
             SELECT e.id,e.lat,e.lon,e.distance,e.note,e.exif,e.flags,e.status,e.created_at,
                    EXISTS(SELECT 1 FROM evidence_originals o WHERE o.evidence_id=e.id) AS has_original,
-                   e.sha256,i.closed_at,i.resolution,i.evidence_id IS NOT NULL AS has_incident
+                   e.sha256,i.closed_at,i.resolution,i.evidence_id IS NOT NULL AS has_incident,
+                   d.decision AS final_decision,d.reason AS final_reason,d.decided_at,
+                   reviewer.name AS decided_by
             FROM evidence e LEFT JOIN incidents i ON i.evidence_id=e.id
-            WHERE activity_id=? ORDER BY e.id DESC
+            LEFT JOIN evidence_decisions d ON d.evidence_id=e.id
+            LEFT JOIN users reviewer ON reviewer.id=d.supervisor_id
+            WHERE e.activity_id=? ORDER BY e.id DESC
         """, (activity_id,))]
         for photo in photos:
             photo["exif"] = json.loads(photo["exif"])
@@ -94,19 +99,19 @@ def review(evidence_id: int, body: Review, user=Depends(supervisor)):
         if db.execute("SELECT 1 FROM evidence WHERE activity_id=? AND id>? LIMIT 1",
                       (row["activity_id"],evidence_id)).fetchone():
             raise HTTPException(409,"Revisa la evidencia más reciente de la actividad.")
-        db.execute("UPDATE evidence SET status=? WHERE id=?", (body.decision, evidence_id))
-        if body.decision == "observed":
-            db.execute("""
-                INSERT INTO incidents(evidence_id,closed_at,resolution) VALUES (?,NULL,?)
-                ON CONFLICT(evidence_id) DO UPDATE SET closed_at=NULL,resolution=excluded.resolution
-            """,(evidence_id,body.text))
-        else:
-            db.execute("""
-                INSERT INTO incidents(evidence_id,closed_at,resolution)
-                VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)
-                ON CONFLICT(evidence_id) DO UPDATE SET closed_at=excluded.closed_at,resolution=excluded.resolution
-            """,(evidence_id,body.text))
-        decision = {"valid":"aceptada","observed":"observada","rejected":"rechazada"}[body.decision]
+        if db.execute("SELECT 1 FROM evidence_decisions WHERE evidence_id=?", (evidence_id,)).fetchone():
+            raise HTTPException(409,"La decisión ya se confirmó y no se puede editar.")
+        db.execute("""
+            INSERT INTO evidence_decisions(evidence_id,supervisor_id,decision,reason)
+            VALUES (?,?,?,?)
+        """,(evidence_id,user["id"],body.decision,body.text))
+        db.execute("UPDATE evidence SET status=? WHERE id=?",(body.decision,evidence_id))
+        db.execute("""
+            INSERT INTO incidents(evidence_id,closed_at,resolution)
+            VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)
+            ON CONFLICT(evidence_id) DO UPDATE SET closed_at=excluded.closed_at,resolution=excluded.resolution
+        """,(evidence_id,body.text))
+        decision = "aceptada" if body.decision=="valid" else "rechazada"
         event(db, row["activity_id"], user["id"], "review", f"Evidencia {decision}. {body.text}")
     return {"ok": True}
 

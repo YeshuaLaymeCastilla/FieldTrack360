@@ -230,3 +230,39 @@ td,th,.evidence,.shift-stops li{border-color:#405c73}
 .camera-action input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
 .camera-action:focus-within{outline:2px solid #65ddc8;outline-offset:3px}
 .field-paging{justify-content:center;margin:12px 0}
+
+/* Logistics One identity */
+:root{--green:#ac2532;--ink:#fff4f5;--line:#60404a;--surface:#2c2029;--dark:#24171d;--sales-accent:#f05b65;--shadow:0 14px 36px #13060977}
+body{background:radial-gradient(ellipse at 90% 8%,#6a27334f,transparent 45%),radial-gradient(ellipse at 8% 0%,#6d334538,transparent 47%),#171116;color:var(--ink)}
+header{background:linear-gradient(108deg,#241920ee,#56242eea);border-bottom:1px solid #a45665aa;box-shadow:0 8px 26px #10060a85}
+.company-brand{display:block;line-height:0;background:transparent;border-radius:8px;padding:0 7px;width:clamp(140px,22vw,212px);overflow:hidden}
+.company-brand img{display:block;width:100%;height:auto;margin:-5px 0;border-radius:0}
+#workspace>.split,.intro{background:linear-gradient(105deg,#33202d,#572333 78%,#6d2534);border-color:#82505e;border-left:5px solid #ee5563}
+#workspace nav,.panel,.metric{background:linear-gradient(144deg,#392a35df,#281e28dc);border-color:#79505c88}
+#workspace nav button,nav button,.secondary{background:#4b303d;color:#fff2f5;border-color:#8f5967}
+#workspace nav button[aria-current=true],#gps-list button[aria-pressed=true]{background:#b22635;color:white}
+.metric{border-top-color:#dc6472}
+small,.muted,.metric,.shift-card dt,thead th{color:#dbc2ca}
+a{color:#ff9fa6}
+input,select,textarea{background:#291d26;color:#fff5f6;border-color:#986473}
+input::placeholder,textarea::placeholder{color:#c9aab6}
+.badge{background:#52323f;color:#ffe3e8}
+.badge.valid,.receipt{background:#194236;color:#d1ffe9;border-color:#478b70}
+.badge.observed,.shift-warning,.shift-reason{background:#563b27;color:#ffe5b5}
+.badge.rejected,#notice.error{background:#662535;color:#ffe1e7}
+#notice,.carry-label{background:#4e2939;color:#ffebf2}
+.donut span,.shift-close,.shift-card dl>div,#timeline li,#shift-choices label,#gps-list li,.saved-places{background:#34242e;border-color:#794d5b}
+.notification-row strong,.saved-place strong{color:#ffadb3}
+.camera-action{background:#482735;border-color:#a26c7a}
+button.decision-approve{background:#21654c;color:white}
+button.decision-modify{background:#ab2c3e;color:white}
+.decision-history{border:1px solid #865565;background:#35252f;border-radius:12px;padding:12px;margin-top:12px}
+.decision-history h3{font-size:1rem}
+#decision-dialog{width:min(90vw,480px);padding:24px;color:var(--ink);background:#30222c;border:1px solid #ab7483;border-radius:16px;box-shadow:var(--shadow)}
+#decision-dialog::backdrop{background:#0d060bba;backdrop-filter:blur(3px)}
+.decision-reason{white-space:pre-wrap;overflow-wrap:anywhere;padding:10px;background:#412d39;border-radius:8px}
+
+.destination-picker{display:flex;gap:6px;align-items:stretch}
+.destination-picker input{min-width:0;flex:1}
+.destination-picker button{min-width:44px}
+.company-brand img{filter:drop-shadow(0 0 1px #ffdce4) drop-shadow(0 0 2px #ffdce4)}

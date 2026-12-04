@@ -88,7 +88,21 @@ def history_days(user=Depends(supervisor)):
 @router.get("/places")
 def saved_places(user=Depends(supervisor)):
     with connect() as db:
-        return [dict(row) for row in db.execute("SELECT * FROM saved_places ORDER BY name COLLATE NOCASE,id")]
+        return [dict(row) for row in db.execute("""
+            WITH locations AS (
+                SELECT id,name,category,lat,lon,radius,'' AS city,'' AS department,1 AS preferred FROM saved_places
+                UNION ALL
+                SELECT -id,trim(destination),'Otro',lat,lon,radius,city,department,0
+                FROM activities WHERE trim(destination)<>''
+            ), ranked AS (
+                SELECT *,row_number() OVER (
+                    PARTITION BY lower(trim(name)),round(lat,5),round(lon,5)
+                    ORDER BY preferred DESC, (city<>'') DESC,abs(id) DESC
+                ) AS rank FROM locations
+            )
+            SELECT id,name,category,lat,lon,radius,city,department FROM ranked WHERE rank=1
+            ORDER BY name COLLATE NOCASE,city
+        """)]
 
 
 @router.post("/places", status_code=201)

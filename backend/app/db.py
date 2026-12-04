@@ -46,6 +46,21 @@ def initialize():
             FROM shift_location_points
             WHERE COALESCE(captured_at_ms,received_at*1000) >= unixepoch('now','-30 days')*1000
         """)
+        activity_columns = {row["name"] for row in db.execute("PRAGMA table_info(activities)")}
+        for column in ("city", "department", "category"):
+            if column not in activity_columns:
+                db.execute(f"ALTER TABLE activities ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        # Existing sample destinations carry an explicit city after the comma.
+        for city in ("Arequipa", "Lima", "Tacna", "Puno", "Moquegua"):
+            db.execute("""
+                UPDATE activities SET city=?,department=?
+                WHERE city='' AND destination LIKE ?
+            """, (city,city,f"%, {city}"))
+        db.execute("""
+            INSERT OR IGNORE INTO evidence_decisions(evidence_id,decision,reason,decided_at)
+            SELECT e.id,e.status,i.resolution,i.closed_at FROM evidence e JOIN incidents i ON i.evidence_id=e.id
+            WHERE e.status IN ('valid','rejected') AND i.closed_at IS NOT NULL AND i.resolution IS NOT NULL
+        """)
         for name in ("elena", "marco", "paula"):
             db.execute("""
                 UPDATE users SET username=?

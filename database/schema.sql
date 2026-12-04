@@ -157,3 +157,11 @@ CREATE TABLE IF NOT EXISTS saved_places (
     radius INTEGER NOT NULL,
     UNIQUE(name,lat,lon)
 );
+
+CREATE TABLE IF NOT EXISTS evidence_decisions (
+    evidence_id INTEGER PRIMARY KEY REFERENCES evidence(id),
+    supervisor_id INTEGER REFERENCES users(id),
+    decision TEXT NOT NULL CHECK(decision IN ('valid','rejected')),
+    reason TEXT NOT NULL,
+    decided_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);

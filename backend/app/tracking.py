@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, supervisor
 from .db import connect
 from .shifts import worker_shift
-from .route_history import readable_readings
+from .route_history import readable_readings, visit_events
 
 router = APIRouter(prefix="/api/tracking")
 
@@ -72,7 +72,29 @@ def record_batch(shift_id: int, body: PositionBatch, user=Depends(current_user))
                 ORDER BY COALESCE(captured_at_ms,received_at*1000) DESC LIMIT -1 OFFSET 1800
             )
         """, (shift_id, shift_id))
-    return {"received_at":now}
+        visits = recent_transitions(db, shift_id, now) if accepted else []
+    return {"received_at":now,"transitions":visits}
+
+
+def recent_transitions(db, shift_id, now):
+    fences = db.execute("SELECT * FROM shift_geofences WHERE shift_id=?", (shift_id,)).fetchall()
+    if not fences:
+        return []
+    start = min(fence["created_at_ms"] for fence in fences)
+    readings = db.execute("""
+        SELECT captured_at_ms,lat,lon,accuracy FROM gps_history
+        WHERE shift_id=? AND captured_at_ms>=? ORDER BY captured_at_ms
+    """, (shift_id,max(start,(now-86400)*1000))).fetchall()
+    transitions = []
+    for fence in fences:
+        for visit in visit_events(fence, readings):
+            for kind, key in (("entry","entry_at"),("exit","exit_at")):
+                captured = visit[key]
+                if captured is not None and captured >= (now-180)*1000:
+                    transitions.append({"id":f"{fence['id']}:{kind}:{captured}",
+                                        "kind":kind,"name":fence["name"],"at_ms":captured})
+    return sorted(transitions,key=lambda event:event["at_ms"])
+
 
 
 @router.post("/{shift_id}/stop")

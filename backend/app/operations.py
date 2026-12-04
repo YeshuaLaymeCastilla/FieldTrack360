@@ -1,4 +1,5 @@
 from datetime import datetime, timezone
+from typing import Literal
 
 from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, Field, field_validator
@@ -12,13 +13,16 @@ router = APIRouter(prefix="/api")
 class Assignment(BaseModel):
     title: str = Field(min_length=1, max_length=120)
     destination: str = Field(min_length=1, max_length=160)
+    city: str = Field(min_length=1, max_length=100)
+    department: str = Field(min_length=1, max_length=100)
+    category: Literal["prospection","horizontal","mayorista","capacitacion"]
     worker_id: int
     due: datetime
     lat: float = Field(ge=-90, le=90)
     lon: float = Field(ge=-180, le=180)
-    radius: int = Field(ge=10, le=10000)
+    radius: int = Field(default=10, ge=10, le=10000)
 
-    @field_validator("title", "destination", mode="before")
+    @field_validator("title", "destination", "city", "department", mode="before")
     @classmethod
     def trim(cls, value):
         return value.strip() if isinstance(value, str) else value
@@ -48,7 +52,7 @@ def workers(user=Depends(supervisor)):
 def activities(user=Depends(current_user)):
     with connect() as db:
         rows = [dict(row) for row in db.execute("""
-            SELECT r.*,a.lat,a.lon,a.radius,v.opened_at
+            SELECT r.*,a.lat,a.lon,a.radius,a.city,a.department,a.category,v.opened_at
             FROM activity_report r JOIN activities a ON a.id=r.id
             LEFT JOIN activity_views v ON v.activity_id=a.id AND v.worker_id=a.worker_id
             WHERE (?='supervisor' OR a.worker_id=?) ORDER BY r.due_utc,r.id
@@ -68,8 +72,9 @@ def assign(body: Assignment, user=Depends(supervisor)):
             raise HTTPException(422, "Selecciona un trabajador válido.")
         due = body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         activity_id = db.execute("""
-            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius) VALUES (?,?,?,?,?,?,?)
-        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius)).lastrowid
+            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius,city,department,category) VALUES (?,?,?,?,?,?,?,?,?,?)
+        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius,
+              body.city, body.department, body.category)).lastrowid
         event(db, activity_id, user["id"], "assignment", "Actividad asignada.")
     return {"id": activity_id}
 
@@ -94,8 +99,10 @@ def edit(activity_id: int, body: Assignment, user=Depends(supervisor)):
                 db.execute("DELETE FROM work_shift_activities WHERE activity_id=?", (activity_id,))
         due = body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         db.execute("""
-            UPDATE activities SET title=?,destination=?,worker_id=?,due=?,lat=?,lon=?,radius=? WHERE id=?
-        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius, activity_id))
+            UPDATE activities SET title=?,destination=?,worker_id=?,due=?,lat=?,lon=?,radius=?,
+                                  city=?,department=?,category=? WHERE id=?
+        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius,
+              body.city, body.department, body.category, activity_id))
         db.execute("DELETE FROM activity_views WHERE activity_id=?", (activity_id,))
         event(db, activity_id, user["id"], "assignment_edit", "Asignación actualizada por Supervisión.")
     return {"id": activity_id}

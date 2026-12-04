@@ -2,6 +2,15 @@ package org.fieldtrack.mobile;
 
 import android.Manifest;
 import android.app.Activity;
+import android.app.AlertDialog;
+import android.net.Uri;
+import android.webkit.CookieManager;
+import android.webkit.HttpAuthHandler;
+import android.webkit.ValueCallback;
+import android.webkit.WebChromeClient;
+import android.webkit.WebResourceRequest;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
 import android.content.Intent;
 import android.content.pm.PackageManager;
 import android.os.Build;
@@ -23,6 +32,10 @@ public final class MainActivity extends Activity {
     private Button login;
     private static final String SERVER = "https://errand-broker-unviable.ngrok-free.dev";
     private Runnable pendingPermission;
+    private ScrollView nativeScreen;
+    private WebView web;
+    private ValueCallback<Uri[]> upload;
+    private Uri capturedPhoto;
 
     @Override public void onCreate(Bundle state) {
         super.onCreate(state);
@@ -35,7 +48,8 @@ public final class MainActivity extends Activity {
                 new int[]{0xff19394a,0xff101b2c,0xff0c1421}));
         scroll.setFillViewport(true);
         scroll.addView(content);
-        setContentView(scroll);
+        nativeScreen=scroll;
+        setContentView(nativeScreen);
         status = new TextView(this);
         TextView heading = new TextView(this);
         heading.setText("FieldTrack GPS");
@@ -79,6 +93,11 @@ public final class MainActivity extends Activity {
                     JSONArray rows = api.request("/api/mobile/shifts", null).getJSONArray("shifts");
                     runOnUiThread(() -> {
                         login.setEnabled(true);
+                        Button activities = new Button(this);
+                        activities.setText("Abrir FieldTrack · Actividades y evidencias");
+                        styleSecondary(activities);
+                        activities.setOnClickListener(w -> showWorkspace(api));
+                        shifts.addView(activities);
                         status.setText("Elige una jornada para comenzar o compartir ubicación.");
                         for (int i = 0; i < rows.length(); i++) {
                             JSONObject shift = rows.optJSONObject(i);
@@ -102,7 +121,7 @@ public final class MainActivity extends Activity {
                             });
                             shifts.addView(share);
                         }
-                        if (shifts.getChildCount() == 0) status.setText("No tienes jornadas abiertas para comenzar.");
+                        if (shifts.getChildCount() == 1) status.setText("No tienes jornadas abiertas para comenzar.");
                     });
                 } catch (Exception error) {
                     runOnUiThread(() -> {
@@ -112,6 +131,120 @@ public final class MainActivity extends Activity {
                 }
             }).start();
         });
+    }
+
+    private void showWorkspace(FieldTrackApi api) {
+        var screen=new LinearLayout(this);
+        screen.setOrientation(LinearLayout.VERTICAL);
+        var back=new Button(this);
+        back.setText("Volver a jornadas y GPS");
+        back.setOnClickListener(v -> closeWorkspace());
+        screen.addView(back);
+        web=new WebView(this);
+        screen.addView(web,new LinearLayout.LayoutParams(-1,0,1));
+        web.getSettings().setJavaScriptEnabled(true);
+        web.getSettings().setDomStorageEnabled(true);
+        web.getSettings().setAllowFileAccess(false);
+        web.getSettings().setAllowContentAccess(false);
+        web.getSettings().setGeolocationEnabled(false);
+        String host=Uri.parse(api.origin).getHost();
+        web.setWebViewClient(new WebViewClient() {
+            @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri=request.getUrl();
+                return !"https".equals(uri.getScheme()) || !host.equals(uri.getHost()) || uri.getPort()!=-1;
+            }
+
+            @Override public void onReceivedHttpAuthRequest(WebView view, HttpAuthHandler handler, String requestedHost, String realm) {
+                if (!host.equals(requestedHost)) { handler.cancel(); return; }
+                if (handler.useHttpAuthUsernamePassword()) {
+                    String[] remembered=view.getHttpAuthUsernamePassword(requestedHost,realm);
+                    if (remembered!=null && remembered.length==2) {
+                        handler.proceed(remembered[0],remembered[1]);
+                        return;
+                    }
+                }
+                var gate=new LinearLayout(MainActivity.this);
+                gate.setOrientation(LinearLayout.VERTICAL);
+                var gateUser=new EditText(MainActivity.this);
+                var gatePass=new EditText(MainActivity.this);
+                gateUser.setHint("Usuario del enlace");
+                gateUser.setText("demo");
+                gatePass.setHint("Contraseña del enlace");
+                gatePass.setInputType(InputType.TYPE_CLASS_TEXT|InputType.TYPE_TEXT_VARIATION_PASSWORD);
+                gate.addView(gateUser);
+                gate.addView(gatePass);
+                new AlertDialog.Builder(MainActivity.this).setTitle("Acceso al enlace de prueba")
+                        .setView(gate).setNegativeButton("Cancelar",(d,i)->handler.cancel())
+                        .setOnCancelListener(d->handler.cancel())
+                        .setPositiveButton("Entrar",(d,i)->{
+                            String u=gateUser.getText().toString().trim(), p=gatePass.getText().toString();
+                            handler.proceed(u,p);
+                        }).show();
+            }
+        });
+        web.setWebChromeClient(new WebChromeClient() {
+            @Override public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (upload!=null) upload.onReceiveValue(null);
+                upload=callback;
+                try {
+                    if (params.isCaptureEnabled() && Build.VERSION.SDK_INT>=29) {
+                        var values=new android.content.ContentValues();
+                        values.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME,"FieldTrack_"+System.currentTimeMillis()+".jpg");
+                        values.put(android.provider.MediaStore.Images.Media.MIME_TYPE,"image/jpeg");
+                        capturedPhoto=getContentResolver().insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI,values);
+                        if (capturedPhoto!=null) {
+                            Intent camera=new Intent(android.provider.MediaStore.ACTION_IMAGE_CAPTURE);
+                            camera.putExtra(android.provider.MediaStore.EXTRA_OUTPUT,capturedPhoto);
+                            camera.addFlags(Intent.FLAG_GRANT_WRITE_URI_PERMISSION|Intent.FLAG_GRANT_READ_URI_PERMISSION);
+                            try {
+                                startActivityForResult(camera,29);
+                                return true;
+                            } catch (android.content.ActivityNotFoundException unavailable) {
+                                getContentResolver().delete(capturedPhoto,null,null);
+                                capturedPhoto=null;
+                            }
+                        }
+                    }
+                    startActivityForResult(params.createIntent(),28);
+                    return true;
+                } catch (RuntimeException failure) {
+                    if(capturedPhoto!=null) getContentResolver().delete(capturedPhoto,null,null);
+                    capturedPhoto=null;
+                    upload.onReceiveValue(null);
+                    upload=null;
+                    return true;
+                }
+            }
+        });
+        setContentView(screen);
+        CookieManager.getInstance().setCookie(api.origin,api.cookie+"; Path=/; Secure; HttpOnly; SameSite=Lax",
+                written -> { if (written && web!=null) web.loadUrl(api.origin+"/"); });
+    }
+
+    @Override protected void onActivityResult(int requestCode,int resultCode,Intent data) {
+        super.onActivityResult(requestCode,resultCode,data);
+        if ((requestCode!=28 && requestCode!=29) || upload==null) return;
+        if (requestCode==29) {
+            Uri photo=capturedPhoto;
+            capturedPhoto=null;
+            if (resultCode!=RESULT_OK && photo!=null) getContentResolver().delete(photo,null,null);
+            upload.onReceiveValue(resultCode==RESULT_OK && photo!=null ? new Uri[]{photo} : null);
+        } else upload.onReceiveValue(WebChromeClient.FileChooserParams.parseResult(resultCode,data));
+        upload=null;
+    }
+
+    private void closeWorkspace() {
+        if (web!=null) {
+            ((android.view.ViewGroup)web.getParent()).removeView(web);
+            web.destroy();
+            web=null;
+        }
+        setContentView(nativeScreen);
+    }
+
+    @Override public void onBackPressed() {
+        if (web!=null) closeWorkspace();
+        else super.onBackPressed();
     }
 
     private EditText input(String hint, String value, boolean secret) {

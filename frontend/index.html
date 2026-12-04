@@ -12,7 +12,7 @@
 <script type="module" src="/app.js"></script>
 </head>
 <body>
-<header><strong><b>F</b> FieldTrack 360</strong><div id="identity" hidden><span id="person"></span> <button id="logout">Cerrar sesión</button></div></header>
+<header><a class="company-brand" href="/" aria-label="Logistics One, inicio"><img src="/logistics-one.png" alt="Logistics One"></a><div id="identity" hidden><span id="person"></span> <button id="logout">Cerrar sesión</button></div></header>
 <main>
 <p id="notice" role="status" hidden></p>
 <section id="login" hidden>
@@ -36,6 +36,15 @@
   </nav>
   <div class="split"><h1 id="heading"></h1><a class="button" id="export" href="/api/reports/activities.csv" hidden>Descargar CSV para Power BI</a></div>
   <div id="content"></div>
+  <dialog id="decision-dialog" aria-labelledby="decision-title">
+    <h2 id="decision-title">Confirmar decisión</h2>
+    <p id="decision-summary"></p>
+    <p class="decision-reason" id="decision-reason"></p>
+    <p class="muted">Después de confirmar, la decisión queda registrada y se bloquea la edición.</p>
+    <div class="actions"><button type="button" class="decision-approve" id="decision-confirm">Confirmar</button>
+      <button type="button" class="decision-modify" id="decision-modify">Modificar</button></div>
+  </dialog>
+
 </section>
 </main>
 </body>

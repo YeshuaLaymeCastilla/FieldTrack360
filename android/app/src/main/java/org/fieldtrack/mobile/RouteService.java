@@ -25,6 +25,7 @@ import org.json.JSONObject;
 
 public final class RouteService extends Service implements LocationListener {
     private static final String CHANNEL = "fieldtrack_route";
+    private static final String VISITS = "fieldtrack_visits";
     private static final String STOP = "org.fieldtrack.mobile.STOP";
     private static final int NOTIFICATION = 12;
     private final ScheduledExecutorService network = Executors.newSingleThreadScheduledExecutor();
@@ -51,6 +52,12 @@ public final class RouteService extends Service implements LocationListener {
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Seguimiento GPS",
                 NotificationManager.IMPORTANCE_LOW));
+        NotificationChannel visits = new NotificationChannel(VISITS, "Avisos de entrada y salida",
+                NotificationManager.IMPORTANCE_HIGH);
+        visits.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION),
+                new android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build());
+        notifications.createNotificationChannel(visits);
         startForeground(NOTIFICATION, notification("Esperando una lectura GPS."));
         shiftId = intent.getIntExtra("shift",0);
         username = intent.getStringExtra("username");
@@ -129,7 +136,9 @@ public final class RouteService extends Service implements LocationListener {
         }
         if (batch.isEmpty()) return;
         try {
-            api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",new JSONObject().put("points",new JSONArray(batch)),username,password);
+            JSONObject response = api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",
+                    new JSONObject().put("points",new JSONArray(batch)),username,password);
+            notifyTransitions(response.optJSONArray("transitions"));
             long sentThrough = batch.get(batch.size() - 1).getLong("captured_at_ms");
             synchronized (queue) {
                 while (!queue.isEmpty() && queue.peekFirst().optLong("captured_at_ms") <= sentThrough) queue.removeFirst();
@@ -142,6 +151,36 @@ public final class RouteService extends Service implements LocationListener {
         } catch (Exception error) {
             if (!ended.get()) update("Sin conexión. Guardando lecturas temporalmente.");
         }
+    }
+
+    private void notifyTransitions(JSONArray transitions) {
+        if (transitions == null || ended.get()) return;
+        if (android.os.Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                != PackageManager.PERMISSION_GRANTED) return;
+        var seen = getSharedPreferences("geofence-alerts", MODE_PRIVATE);
+        var changes = seen.edit();
+        long cutoff = System.currentTimeMillis() - 86400000L;
+        for (var entry : seen.getAll().entrySet()) {
+            if (entry.getValue() instanceof Long && (Long) entry.getValue() < cutoff) changes.remove(entry.getKey());
+        }
+        var notifier = getSystemService(NotificationManager.class);
+        var formatter = new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", new java.util.Locale("es","PE"));
+        formatter.setTimeZone(java.util.TimeZone.getTimeZone("America/Lima"));
+        for (int i=0;i<transitions.length();i++) {
+            JSONObject event=transitions.optJSONObject(i);
+            if (event == null) continue;
+            String id=event.optString("id");
+            long when=event.optLong("at_ms");
+            if (id.isEmpty() || when < cutoff || seen.contains(id)) continue;
+            String title="entry".equals(event.optString("kind")) ? "Llegada registrada" : "Salida registrada";
+            String description=event.optString("name") + " · " + formatter.format(new java.util.Date(when));
+            notifier.notify(id, 38, new Notification.Builder(this,VISITS)
+                    .setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle(title)
+                    .setContentText(description).setStyle(new Notification.BigTextStyle().bigText(description))
+                    .setWhen(when).setAutoCancel(true).build());
+            changes.putLong(id,when);
+        }
+        changes.apply();
     }
 
     private void update(String text) {

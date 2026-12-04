@@ -1,0 +1,172 @@
+{
+  "arequipa": [
+    "Arequipa",
+    -16.399,
+    -71.537
+  ],
+  "la joya": [
+    "Arequipa",
+    -16.424,
+    -71.816
+  ],
+  "camana": [
+    "Arequipa",
+    -16.624,
+    -72.711
+  ],
+  "mollendo": [
+    "Arequipa",
+    -17.022,
+    -72.015
+  ],
+  "chala": [
+    "Arequipa",
+    -15.847,
+    -74.25
+  ],
+  "mejia": [
+    "Arequipa",
+    -17.098,
+    -71.908
+  ],
+  "caraveli": [
+    "Arequipa",
+    -15.772,
+    -73.366
+  ],
+  "chivay": [
+    "Arequipa",
+    -15.639,
+    -71.601
+  ],
+  "aplao": [
+    "Arequipa",
+    -16.076,
+    -72.493
+  ],
+  "yura": [
+    "Arequipa",
+    -16.252,
+    -71.683
+  ],
+  "lima": [
+    "Lima",
+    -12.046,
+    -77.043
+  ],
+  "huacho": [
+    "Lima",
+    -11.107,
+    -77.608
+  ],
+  "san vicente de canete": [
+    "Lima",
+    -13.077,
+    -76.391
+  ],
+  "tacna": [
+    "Tacna",
+    -18.014,
+    -70.251
+  ],
+  "puno": [
+    "Puno",
+    -15.841,
+    -70.021
+  ],
+  "juliaca": [
+    "Puno",
+    -15.499,
+    -70.133
+  ],
+  "moquegua": [
+    "Moquegua",
+    -17.194,
+    -70.933
+  ],
+  "ilo": [
+    "Moquegua",
+    -17.639,
+    -71.337
+  ],
+  "callao": [
+    "Callao",
+    -12.056,
+    -77.123
+  ],
+  "cusco": [
+    "Cusco",
+    -13.518,
+    -71.975
+  ],
+  "puerto maldonado": [
+    "Madre de Dios",
+    -12.594,
+    -69.189
+  ],
+  "iquitos": [
+    "Loreto",
+    -3.749,
+    -73.253
+  ],
+  "trujillo": [
+    "La Libertad",
+    -8.111,
+    -79.028
+  ],
+  "chiclayo": [
+    "Lambayeque",
+    -6.771,
+    -79.841
+  ],
+  "pucallpa": [
+    "Ucayali",
+    -8.38,
+    -74.553
+  ],
+  "tingo maria": [
+    "Huánuco",
+    -9.295,
+    -76.0
+  ],
+  "tarapoto": [
+    "San Martín",
+    -6.485,
+    -76.372
+  ],
+  "cerro de pasco": [
+    "Pasco",
+    -10.686,
+    -76.257
+  ],
+  "quillabamba": [
+    "Cusco",
+    -12.863,
+    -72.693
+  ],
+  "jaen": [
+    "Cajamarca",
+    -5.709,
+    -78.806
+  ],
+  "chimbote": [
+    "Áncash",
+    -9.076,
+    -78.593
+  ],
+  "chincha alta": [
+    "Ica",
+    -13.42,
+    -76.132
+  ],
+  "la merced": [
+    "Junín",
+    -11.06,
+    -75.329
+  ],
+  "ventanilla": [
+    "Callao",
+    -11.875,
+    -77.123
+  ]
+}

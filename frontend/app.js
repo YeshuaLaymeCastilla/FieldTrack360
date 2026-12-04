@@ -9,7 +9,27 @@ let auditRows = [];
 let fieldRows = [];
 let fieldWorkers = [];
 let savedPlaces = [];
-const fieldFilters = {worker:"",day:"",search:"",page:0};
+const fieldFilters = {worker:"",day:"",department:"",city:"",category:"",search:"",page:0};
+const categories = {
+  prospection:"Prospección de clientes",
+  horizontal:"Ruta con fuerza de venta horizontal",
+  mayorista:"Ruta con fuerza de venta mayorista",
+  capacitacion:"Capacitación fuerza de venta"
+};
+const citiesByDepartment = {
+  Amazonas:["Chachapoyas","Bagua"], "Áncash":["Huaraz","Chimbote"], "Apurímac":["Abancay","Andahuaylas"],
+  Arequipa:["Arequipa","La Joya","Camaná","Mollendo","Chala","Mejía","Caravelí","Chivay","Aplao","Yura"],
+  Ayacucho:["Ayacucho","Huanta"], Cajamarca:["Cajamarca","Jaén"], Callao:["Callao","Ventanilla"],
+  Cusco:["Cusco","Quillabamba"], Huancavelica:["Huancavelica"], "Huánuco":["Huánuco","Tingo María"],
+  Ica:["Ica","Pisco","Chincha Alta","Nazca"], "Junín":["Huancayo","Tarma","La Merced"],
+  "La Libertad":["Trujillo","Pacasmayo"], Lambayeque:["Chiclayo","Lambayeque"], Lima:["Lima","Huacho","Huaral","Barranca","San Vicente de Cañete"],
+  Loreto:["Iquitos","Yurimaguas"], "Madre de Dios":["Puerto Maldonado"], Moquegua:["Moquegua","Ilo"],
+  Pasco:["Cerro de Pasco","Oxapampa"], Piura:["Piura","Sullana","Talara","Paita"],
+  Puno:["Puno","Juliaca","Ilave"], "San Martín":["Moyobamba","Tarapoto"],
+  Tacna:["Tacna","Tarata"], Tumbes:["Tumbes","Zarumilla"], Ucayali:["Pucallpa"]
+};
+const searchKey = value => String(value ?? "").normalize("NFD").replace(/\p{M}/gu,"").toLocaleLowerCase("es").trim();
+let pendingReview = null;
 const localDue = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Lima",dateStyle:"short",timeStyle:"short"});
 let shiftRows = [];
 let shiftActivities = [];
@@ -79,7 +99,9 @@ function showLogin() {
   byId("access").reset();
   shiftRows = [];
   shiftActivities = [];
-  Object.assign(fieldFilters,{worker:"",day:"",search:"",page:0});
+  Object.assign(fieldFilters,{worker:"",day:"",department:"",city:"",category:"",search:"",page:0});
+  pendingReview=null;
+  byId("decision-dialog").close();
   fieldRows = [];
   fieldWorkers = [];
   savedPlaces = [];
@@ -122,18 +144,27 @@ function assignForm(workers, activity=null) {
   const selected = activity?.worker_id;
   return `<details class="panel" ${activity ? "open" : ""}><summary>${activity ? "Editar asignación" : "Nueva asignación"}</summary><form data-form="${activity ? "edit" : "assign"}">
     <div class="fields">
+      <label>Departamento<select name="department" required><option value="">Seleccionar departamento</option>
+        ${Object.keys(citiesByDepartment).map(dept=>`<option ${dept===activity?.department?"selected":""}>${safe(dept)}</option>`).join("")}</select></label>
+      <label>Ciudad<input name="city" list="assignment-cities" value="${safe(activity?.city)}" maxlength="100" required></label>
+      <datalist id="assignment-cities">${(citiesByDepartment[activity?.department] ?? []).map(name=>`<option value="${safe(name)}">`).join("")}</datalist>
+      <label>Tipo de actividad<select name="category" required><option value="">Seleccionar tipo</option>
+        ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===activity?.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
       <label>Actividad<input name="title" maxlength="120" value="${safe(activity?.title)}" required></label>
-      <label>Destino<input name="destination" maxlength="160" value="${safe(activity?.destination)}" required></label>
+      <label>Destino<div class="destination-picker"><input name="destination" maxlength="160" list="destination-suggestions" value="${safe(activity?.destination)}" required>
+        <button type="button" class="secondary" data-destinations aria-label="Ver destinos guardados" aria-expanded="false">▾</button></div></label>
+      <datalist id="destination-suggestions">${[...new Set(savedPlaces.map(place=>place.name))].map(name=>`<option value="${safe(name)}">`).join("")}</datalist>
+      <label data-destination-list hidden>Destinos guardados<select data-assignment-place><option value="">Seleccionar destino</option>${savedPlaces.map(place=>
+        `<option value="${place.id}">${safe(place.name)}${place.city?" · "+safe(place.city):""}</option>`).join("")}</select></label>
       <label>Trabajador<select name="worker_id">${workers.map(w=>`<option value="${w.id}" ${w.id===selected?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>
       <label>Fecha límite (hora del Perú)<input type="datetime-local" name="due" value="${activity ? localDue.format(new Date(activity.due_utc)).replace(" ","T") : ""}" required></label>
-      <label>Latitud<input name="lat" type="number" step="any" min="-90" max="90" value="${activity?.lat ?? ""}" required></label>
-      <label>Longitud<input name="lon" type="number" step="any" min="-180" max="180" value="${activity?.lon ?? ""}" required></label>
-      <label>Radio (m)<input name="radius" type="number" min="10" max="10000" value="${activity?.radius ?? 150}" required></label>
-      <label>Lugar guardado<select data-assignment-place><option value="">Elegir lugar</option>${savedPlaces.map(place=>
-        `<option value="${place.id}">${safe(place.name)}</option>`).join("")}</select></label>
+      <input name="lat" type="hidden" value="${activity?.lat ?? ""}">
+      <input name="lon" type="hidden" value="${activity?.lon ?? ""}">
+      <label>Radio (m)<input name="radius" type="number" min="10" max="10000" value="${activity?.radius ?? 10}" required></label>
+
     </div>
     <div class="actions"><button type="button" class="secondary" data-map>Elegir punto en el mapa</button>
-    <button type="button" class="secondary" data-copy-coordinates hidden>Copiar coordenadas</button></div>
+      <small data-destination-status>${activity ? "Destino registrado" : "Selecciona un lugar guardado o marca el destino en el mapa."}</small></div>
     <div id="assignment-map" class="assignment-map" aria-label="Mapa para elegir el destino" hidden></div>
     <small id="map-status" role="status" hidden></small>
     <button>${activity ? "Guardar cambios" : "Asignar actividad"}</button></form></details>`;
@@ -180,6 +211,7 @@ const quickReasons = {
 };
 
 function photoCard(photo, index) {
+  const final=photo.final_decision;
   return `<details class="evidence proof-review" data-proof-card="${photo.id}">
     <summary><span class="badge ${photo.status}">${decisions[photo.status]}</span> <small>${date(photo.created_at)}</small></summary>
     <img src="/api/evidence/${photo.id}/photo" alt="Fotografía de la actividad" loading="lazy">
@@ -187,16 +219,20 @@ function photoCard(photo, index) {
     ${photo.note ? "<p>"+safe(photo.note)+"</p>" : ""}
     ${photo.flags.length ? "<ul>"+photo.flags.map(flag=>"<li>"+safe(plainFlags[flag] ?? flag)+"</li>").join("")+"</ul>" : '<p class="muted">Sin observaciones automáticas.</p>'}
     ${photo.distance == null ? "" : `<p>La ubicación disponible está a <strong>${photo.distance} m</strong> del destino.</p>`}
-    ${photo.resolution ? "<p>Decisión del supervisor: "+safe(photo.resolution)+"</p>" : ""}
     ${notesMarkup(photo.notes,true)}
-    ${index===0 ? `<div class="actions quick-review">
-      <button type="button" data-review-id="${photo.id}" data-reason="valid">Aprobar</button>
-      <button type="button" class="secondary" data-review-id="${photo.id}" data-reason="mismatch">La ubicación no coincide</button>
-      <button type="button" class="secondary" data-review-id="${photo.id}" data-reason="outside">Foto fuera de zona</button></div>
-      <details><summary>Otro motivo</summary><form data-form="review" data-id="${photo.id}">
-      <label>Decisión<select name="decision"><option value="observed">Observado</option><option value="rejected">Rechazado</option><option value="valid">Aceptado</option></select></label>
-      <label>Motivo<textarea name="text" maxlength="600" required></textarea></label><button>Guardar decisión</button>
-      </form></details>` : ""}</details>`;
+    ${final ? `<section class="decision-history"><h3>Historial de decisión</h3>
+      <p><strong>${final==="valid"?"Actividad aprobada":"Actividad rechazada"}</strong> · ${date(photo.decided_at)} (hora del Perú)
+      ${photo.decided_by ? " · "+safe(photo.decided_by):""}</p><p>${safe(photo.final_reason)}</p></section>` :
+      index===0 ? `<form data-form="review" data-id="${photo.id}">
+      <div class="actions quick-review">
+        <button type="button" class="decision-approve" data-reason="valid">Aprobar</button>
+        <button type="button" class="secondary" data-reason="mismatch">La ubicación no coincide</button>
+        <button type="button" class="secondary" data-reason="outside">Foto fuera de zona</button>
+      </div>
+      <label>Decisión<select name="decision" required><option value="">Seleccionar</option>
+      <option value="valid">Aprobar</option><option value="rejected">Rechazar</option></select></label>
+      <label>Motivo o comentario<textarea name="text" maxlength="600" required></textarea></label>
+      <button>Guardar decisión</button></form>`:""}</details>`;
 }
 
 function supervisorProof(data) {
@@ -211,7 +247,9 @@ async function details(a) {
   }
   const map=`https://www.openstreetmap.org/?mlat=${a.lat}&mlon=${a.lon}#map=17/${a.lat}/${a.lon}`;
   return `<section class="panel activity-detail"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
-    <p><strong>Destino</strong> ${safe(a.destination)}</p><p><strong>Responsable</strong> ${safe(a.worker)}</p>
+    <p><strong>Destino</strong> ${safe([a.destination,a.city,a.department].filter(Boolean).filter((v,i,list)=>list.indexOf(v)===i).join(" · "))}</p>
+    ${a.category ? `<p><strong>Tipo</strong> ${safe(categories[a.category])}</p>`:""}
+    <p><strong>Responsable</strong> ${safe(a.worker)}</p>
     <p><strong>Fecha límite</strong> ${date(a.due_utc)} (hora del Perú)</p>
     ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · ${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</p>`:""}
     </section>
@@ -223,17 +261,27 @@ async function details(a) {
 
 function fieldControls(workers) {
   return `<section class="panel fields field-filters">
-    <label>Buscar<input id="field-search" type="search" placeholder="Actividad, destino o persona" value="${safe(fieldFilters.search)}"></label>
+    <label>Buscar<input id="field-search" type="search" placeholder="Nombre, ciudad, departamento o actividad" value="${safe(fieldFilters.search)}"></label>
     ${isSupervisor()?`<label>Persona<select id="field-worker"><option value="">Todas las personas</option>
       ${workers.map(w=>`<option value="${w.id}" ${String(w.id)===fieldFilters.worker?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>`:""}
+    <label>Departamento<select id="field-department"><option value="">Todos los departamentos</option>
+      ${Object.keys(citiesByDepartment).map(name=>`<option ${name===fieldFilters.department?"selected":""}>${safe(name)}</option>`).join("")}</select></label>
+    <label>Ciudad<select id="field-city"><option value="">Todas las ciudades</option>
+      ${[...new Set(fieldRows.map(a=>a.city).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"))
+        .map(city=>`<option ${city===fieldFilters.city?"selected":""}>${safe(city)}</option>`).join("")}</select></label>
+    <label>Tipo de actividad<select id="field-category"><option value="">Todos los tipos</option>
+      ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===fieldFilters.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
     <label>Fecha límite<input id="field-day" type="date" value="${safe(fieldFilters.day)}"></label></section>`;
 }
 
 function paintField() {
-  const search=fieldFilters.search.trim().toLocaleLowerCase("es");
+  const terms=searchKey(fieldFilters.search).split(/\s+/).filter(Boolean);
   const rows=fieldRows.filter(a=>(!fieldFilters.worker || String(a.worker_id)===fieldFilters.worker)
     && (!fieldFilters.day || calendar.format(new Date(a.due_utc))===fieldFilters.day)
-    && (!search || `${a.title} ${a.destination} ${a.worker}`.toLocaleLowerCase("es").includes(search)));
+    && (!fieldFilters.department || searchKey(a.department)===searchKey(fieldFilters.department))
+    && (!fieldFilters.city || a.city===fieldFilters.city)
+    && (!fieldFilters.category || a.category===fieldFilters.category)
+    && terms.every(term=>searchKey([a.title,a.destination,a.worker,a.city,a.department,categories[a.category]].join(" ")).includes(term)));
   const done=rows.filter(a=>["valid","submitted"].includes(a.status)).length;
   const percent=rows.length ? Math.round(100*done/rows.length)+"%" : "—";
   const maxPage=Math.max(0,Math.ceil(rows.length/12)-1);
@@ -354,7 +402,8 @@ function auditTable(rows) {
 
 function cards(rows) {
   return rows.map(a => `<article class="panel split"><div><h3>${safe(a.title)}</h3>
-    <p>Destino: ${safe(a.destination)}</p><small>Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
+    <p>Destino: ${safe(a.destination)}${a.city ? " · "+safe(a.city) : ""}</p>
+    ${a.category ? `<small>${safe(categories[a.category])}</small>` : ""}<small>Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
     <div class="actions">${a.open_incidents ? `<span class="badge observed">${a.open_incidents} abierta(s)</span>` : ""}
     ${badge(a.status)}${isSupervisor()? `<span class="badge">${a.opened_at?"Vista":"Aún no vista"}</span>`:""}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
     '<p class="panel muted">No hay actividades para este filtro.</p>';
@@ -468,14 +517,20 @@ async function refreshVisible() {
       if (!proof.isConnected || state.user!==user || busy) return;
       const target=byId("activity-proof");
       const markup=supervisorProof(data);
-      if (target.lastMarkup!==markup && !target.contains(document.activeElement?.closest("form"))) {
+      if (target.lastMarkup!==markup && !pendingReview && !target.contains(document.activeElement?.closest("form"))) {
         for (const editor of content.querySelectorAll('form[data-form="edit"]')) {
           if (data.evidence.length) editor.closest("details").hidden=true;
         }
         const openIds=[...target.querySelectorAll("[data-proof-card][open]")].map(el=>el.dataset.proofCard);
+        const drafts=new Map([...target.querySelectorAll('form[data-form="review"]')].map(form=>
+          [form.dataset.id,{text:form.elements.text.value,decision:form.elements.decision.value}]));
         target.innerHTML=markup;
         target.lastMarkup=markup;
         target.querySelectorAll("[data-proof-card]").forEach(el=>{el.open=openIds.includes(el.dataset.proofCard);});
+        for (const form of target.querySelectorAll('form[data-form="review"]')) {
+          const draft=drafts.get(form.dataset.id);
+          if (draft) { form.elements.text.value=draft.text; form.elements.decision.value=draft.decision; }
+        }
       }
       proof.textContent="Actualización automática";
     } else {
@@ -492,13 +547,58 @@ async function refreshVisible() {
 setInterval(refreshVisible, 2000);
 document.addEventListener("visibilitychange", refreshVisible);
 
+function pickDestination(form,place) {
+  if (place.department && Object.hasOwn(citiesByDepartment,place.department)) {
+    form.elements.department.value=place.department;
+    byId("assignment-cities").innerHTML=citiesByDepartment[place.department].map(name=>`<option value="${safe(name)}">`).join("");
+  }
+  if (place.city) form.elements.city.value=place.city;
+  Object.assign(form.elements.destination,{value:place.name});
+  form.elements.lat.value=place.lat;
+  form.elements.lon.value=place.lon;
+  openAssignmentMap(form);
+  form.dispatchEvent(new Event("destination-saved"));
+  form.querySelector("[data-destination-status]").textContent="Lugar guardado seleccionado.";
+}
+
+let mapRegions;
+function regions() {
+  return mapRegions ??= Promise.all(["adm1","adm2","city-centers"].map(part=>
+    fetch(part==="city-centers"?"/map/city-centers.json":`/map/peru-${part}.json`).then(response=>response.json())
+  )).catch(error=>{mapRegions=null; throw error;});
+}
+async function focusAssignmentRegion(form,map,status) {
+  const department=form.elements.department.value, city=form.elements.city.value;
+  if (!department) return;
+  try {
+    const [departments,provinces,centers]=await regions();
+    if (!form.isConnected || form.elements.lat.value || department!==form.elements.department.value || city!==form.elements.city.value) return;
+    const center=centers[searchKey(city)];
+    if (center && searchKey(department)===searchKey(center[0])) {
+      map.setView(center.slice(1),14);
+      return;
+    }
+    const named=(data,name)=>data.features.find(feature=>searchKey(feature.properties.shapeName)===searchKey(name));
+    const dept=named(departments,department);
+    const province=city && named(provinces,city);
+    const outline=geometry=>window.L.geoJSON(geometry).getBounds();
+    if (dept) {
+      const bounds=outline(dept);
+      const local=province && outline(province);
+      map.fitBounds(local && bounds.contains(local.getCenter())?local:bounds,{padding:[22,22],maxZoom:13});
+      if (city && (!local || !bounds.contains(local.getCenter()))) status.textContent="Mapa acercado al departamento. Marca el destino.";
+    }
+  } catch {
+    status.textContent="No se pudo centrar el mapa. Puedes moverlo o elegir un destino guardado.";
+  }
+}
 function openAssignmentMap(form) {
   const container = byId("assignment-map");
   const status = byId("map-status");
   status.hidden = false;
   const leaflet = window.L;
   if (!leaflet) {
-    status.textContent = "El mapa requiere conexión a internet. Puedes ingresar las coordenadas manualmente.";
+    status.textContent = "El mapa no está disponible. Puedes elegir un lugar guardado.";
     return;
   }
   if (!container.hidden) return;
@@ -516,40 +616,50 @@ function openAssignmentMap(form) {
   let point;
   let area;
   function mark() {
-    if (!latInput.value || !lonInput.value || !latInput.validity.valid || !lonInput.validity.valid) {
+    if (!latInput.value || !lonInput.value || !Number.isFinite(Number(latInput.value)) || !Number.isFinite(Number(lonInput.value))) {
       if (point) {
         point.remove();
         area.remove();
         point = area = null;
       }
-      form.querySelector("[data-copy-coordinates]").hidden = true;
       return;
     }
-    const position = [latInput.valueAsNumber, lonInput.valueAsNumber];
+    const position = [Number(latInput.value), Number(lonInput.value)];
     const radius = radiusInput.validity.valid ? radiusInput.valueAsNumber : 0;
     if (!point) {
-      point = leaflet.circleMarker(position, { radius: 7, color: "#fff", fillColor: "#076751", fillOpacity: 1, weight: 3 }).addTo(map);
-      area = leaflet.circle(position, { radius, color: "#076751", fillOpacity: .16, interactive: false }).addTo(map);
+      point = leaflet.circleMarker(position, { radius: 7, color: "#fff", fillColor: "#a32129", fillOpacity: 1, weight: 3 }).addTo(map);
+      area = leaflet.circle(position, { radius, color: "#a32129", fillOpacity: .16, interactive: false }).addTo(map);
       point.bringToFront();
     }
     point.setLatLng(position);
     area.setLatLng(position).setRadius(radius);
-    form.querySelector("[data-copy-coordinates]").hidden = false;
-    status.textContent = `Punto marcado · ${latInput.value}, ${lonInput.value} · Radio ${radius} m`;
+    form.querySelector("[data-destination-status]").textContent="Destino marcado.";
+    status.textContent = `Destino marcado · Radio ${radius} m`;
   }
   tiles.on("tileerror", () => {
-    status.textContent = "No se pudieron cargar algunas calles. Verifica tu conexión o ingresa las coordenadas manualmente.";
+    status.textContent = "No se pudieron cargar algunas calles. Verifica tu conexión o elige un lugar guardado.";
   });
   map.on("click", ({latlng}) => {
     latInput.value = latlng.lat.toFixed(6);
     lonInput.value = latlng.wrap().lng.toFixed(6);
     mark();
   });
-  [latInput, lonInput, radiusInput].forEach(input => input.addEventListener("input", mark));
-  if (latInput.value && lonInput.value && latInput.validity.valid && lonInput.validity.valid) {
-    map.setView([latInput.valueAsNumber, lonInput.valueAsNumber], 16);
+  form.addEventListener("destination-region",()=>{
+    latInput.value="";
+    lonInput.value="";
     mark();
-  }
+    form.querySelector("[data-destination-status]").textContent="Marca el destino en el mapa.";
+    focusAssignmentRegion(form,map,status);
+  });
+  form.addEventListener("destination-saved",()=>{
+    map.setView([Number(latInput.value),Number(lonInput.value)],17);
+    mark();
+  });
+  [latInput, lonInput, radiusInput].forEach(input => input.addEventListener("input", mark));
+  if (latInput.value && lonInput.value && Number.isFinite(Number(latInput.value)) && Number.isFinite(Number(lonInput.value))) {
+    map.setView([Number(latInput.value), Number(lonInput.value)], 16);
+    mark();
+  } else focusAssignmentRegion(form,map,status);
 }
 
 byId("access").addEventListener("submit", event => {
@@ -571,12 +681,6 @@ byId("workspace").onclick = event => {
   if (!button || busy) return;
   if (button.hasAttribute("data-map")) {
     openAssignmentMap(button.form);
-  } else if (button.hasAttribute("data-copy-coordinates")) {
-    run(async () => {
-      const { lat, lon } = button.form.elements;
-      await navigator.clipboard.writeText(`${lat.value}, ${lon.value}`);
-      byId("map-status").textContent = "Coordenadas copiadas.";
-    }, button);
   } else if (button.dataset.fieldPage) {
     fieldFilters.page=Math.max(0,fieldFilters.page+Number(button.dataset.fieldPage));
     paintField();
@@ -587,12 +691,22 @@ byId("workspace").onclick = event => {
       state.id=Number(button.dataset.notificationActivity);
       await render();
     },button);
-  } else if (button.dataset.reviewId) {
-    run(async()=>{
-      const reason=button.dataset.reason;
-      await api(`/api/evidence/${button.dataset.reviewId}/review`,{decision:reason==="valid"?"valid":"observed",text:quickReasons[reason]});
-      await refreshProof();
-    },button);
+  } else if (button.hasAttribute("data-destinations")) {
+    const list=button.form.querySelector("[data-destination-list]");
+    list.hidden=!list.hidden;
+    button.setAttribute("aria-expanded",String(!list.hidden));
+    if (!list.hidden) list.querySelector("select").focus();
+  } else if (button.dataset.reason && button.form?.dataset.form==="review") {
+    const form=button.form;
+    const key=button.dataset.reason;
+    const reason=quickReasons[key];
+    const input=form.elements.text;
+    const before=input.value.trimEnd();
+    const value=before && !before.split("\n").includes(reason) ? before+"\n"+reason : before || reason;
+    if (value.length>input.maxLength) { notice("El motivo admite hasta 600 caracteres.",true); return; }
+    input.value=value;
+    form.elements.decision.value=key==="valid"?"valid":"rejected";
+    input.focus();
   } else if (button.hasAttribute("data-power-bi")) {
     run(showPowerBi, button);
   } else if (button.hasAttribute("data-clear-filters")) {
@@ -654,13 +768,31 @@ content.onchange = event => {
       event.target.files.length ? "Foto lista para enviar." : "Toca para tomar una foto.";
     return;
   }
+  if (event.target.name==="department" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
+    const form=event.target.form;
+    form.elements.city.value="";
+    byId("assignment-cities").innerHTML=(citiesByDepartment[event.target.value] ?? [])
+      .map(name=>`<option value="${safe(name)}">`).join("");
+    openAssignmentMap(form);
+    form.dispatchEvent(new Event("destination-region"));
+    return;
+  }
   if (event.target.matches("[data-assignment-place]")) {
     const place=savedPlaces.find(p=>p.id===Number(event.target.value));
-    if (place) for (const [key,value] of Object.entries({destination:place.name,lat:place.lat,lon:place.lon,radius:place.radius})) {
-      const input=event.target.form.elements[key];
-      input.value=value;
-      input.dispatchEvent(new Event("input"));
-    }
+    if (place) pickDestination(event.target.form,place);
+    return;
+  }
+  if (event.target.name==="destination" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
+    const form=event.target.form;
+    const exact=savedPlaces.filter(p=>searchKey(p.name)===searchKey(event.target.value));
+    const sameCity=exact.filter(p=>p.city && searchKey(p.city)===searchKey(form.elements.city.value));
+    const matches=sameCity.length ? sameCity : exact;
+    if (matches.length===1) pickDestination(form,matches[0]);
+    return;
+  }
+  if (event.target.name==="city" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
+    openAssignmentMap(event.target.form);
+    event.target.form.dispatchEvent(new Event("destination-region"));
     return;
   }
   if (event.target.name === "worker_id" && event.target.form?.dataset.form === "shift-plan") renderShiftChoices();
@@ -711,6 +843,7 @@ content.onsubmit = event => {
       }
       case "assign":
       case "edit":
+        if (!fields.lat || !fields.lon) throw new Error("Marca el destino en el mapa o selecciona un lugar guardado.");
         await api(form.dataset.form==="edit" ? path+"/edit" : "/api/activities", { ...fields, due: fields.due + ":00-05:00" });
         break;
       case "proof":
@@ -721,16 +854,36 @@ content.onsubmit = event => {
         notice(original.received ? "Entrega registrada." : "Cambios guardados.");
         return;
       }
-      case "review":
-        await api("/api/evidence/" + form.dataset.id + "/review", fields);
-        await refreshProof();
+      case "review": {
+        pendingReview={id:form.dataset.id,activity:state.id,form,fields:{...fields,confirmed:true}};
+        const dialog=byId("decision-dialog");
+        byId("decision-summary").textContent=fields.decision==="valid"?"Vas a aprobar esta entrega.":"Vas a rechazar esta entrega.";
+        byId("decision-reason").textContent=fields.text;
+        dialog.showModal();
         return;
+      }
     }
     await render();
     notice("Cambios guardados.");
   }, event.submitter);
 };
 
+const decisionDialog=byId("decision-dialog");
+byId("decision-modify").onclick=()=>{
+  const draft=pendingReview;
+  decisionDialog.close();
+  draft?.form?.elements.text.focus();
+};
+decisionDialog.addEventListener("close",()=>{pendingReview=null;});
+byId("decision-confirm").onclick=event=>{
+  const draft=pendingReview;
+  if (!draft || draft.activity!==state.id) return;
+  run(async()=>{
+    await api("/api/evidence/"+draft.id+"/review",draft.fields);
+    decisionDialog.close();
+    await refreshProof();
+  },event.currentTarget);
+};
 try {
   await enter(await api("/api/me"));
 } catch {

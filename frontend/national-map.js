@@ -1,3 +1,4 @@
+const visitTime = value => new Intl.DateTimeFormat("es-PE",{timeZone:"America/Lima",dateStyle:"short",timeStyle:"medium"}).format(new Date(value));
 const PERU = [[-81.6,-18.7],[-68.4,.2]];
 const colours = ["#4de5c3","#6faaff","#ffc76b","#e994fd","#f48e9d","#bbec80"];
 const dayFormat = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Lima"});
@@ -171,7 +172,8 @@ export async function openNational(content,api,safe,trailSegments) {
   let snapshot, saved=[], saveMode=false, historyRequest=0;
   function formPlace(place) {
     const form=get("national-fence");
-    for (const key of ["name","category","lat","lon","radius"]) form.elements[key].value=place[key];
+    for (const key of ["name","category","lat","lon"]) form.elements[key].value=place[key];
+    form.elements.radius.value=Math.min(1000,Math.max(30,place.radius));
   }
   function paintSaved() {
     const term=get("national-place-search").value.trim().toLocaleLowerCase("es");
@@ -298,9 +300,9 @@ export async function openNational(content,api,safe,trailSegments) {
       ${lateOrder ? '<span class="badge observed">Visitada fuera del orden previsto</span>' : ""}
       ${fence.visits.length ? '<ul>'+fence.visits.map(visit=>{
         const duration=Math.floor(((visit.exit_at || visit.signal_lost_at || visit.entry_at)-visit.entry_at)/60000);
-        const result=visit.exit_at ? `Salida ${clock(visit.exit_at)} · ${duration} min` :
+        const result=visit.exit_at ? `Salida ${visitTime(visit.exit_at)} · ${duration} min` :
           visit.signal_lost_at ? "Señal interrumpida" : "Sin salida confirmada";
-        return `<li>Entrada ${clock(visit.entry_at)} · ${result}</li>`;
+        return `<li>Entrada ${visitTime(visit.entry_at)} · ${result}</li>`;
       }).join("")+"</ul>" : '<p class="muted">Sin entrada confirmada.</p>'}</article>`;
     });
     area.innerHTML=stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "";
