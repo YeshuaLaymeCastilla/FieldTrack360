@@ -453,13 +453,14 @@ export async function openViewer(content, api, safe) {
         }
         const address = street ? "Cerca de " + street : !p ? "" :
           canIdentify ? "Calle no disponible en el mapa local" : "Señal imprecisa · calle por confirmar";
-        const recent = p && now-captureTime(p) <= 15000 && now/1000-route.last_seen <= 15;
-        const status = recent ? "Ubicación en vivo" : route.last_seen ?
-          "Sin lecturas recientes" : "No está compartiendo ubicación";
+        const recent = route.health==="live";
+        const status = {live:"Ubicación en vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",
+          no_gps:"Conectado · sin lectura GPS reciente",mocked:"Ubicación simulada detectada"}[route.health] || "Sin compartir";
         const action = `<button type="button" class="secondary" data-locate="${route.worker_id}">Ver mapa</button>`;
         return `<li><div class="split"><div><strong>${safe(route.name)}</strong>
           <div class="muted">${route.title ? safe(route.title) : "Sin jornada activa"}</div></div>
           <div class="actions"><span class="badge ${recent ? "valid" : ""}">${status}</span>${action}</div></div>
+          ${route.warning ? `<p class="tracking-warning">Revisar: ${safe(route.warning)}</p>` : ""}
           ${p ? `<p><strong>${safe(address)}</strong>${landmark ? " · " + safe(landmark) : ""}<br><small>${reading}</small></p>` : ""}</li>`;
       }).join("");
       if (list.lastCards !== cards) {

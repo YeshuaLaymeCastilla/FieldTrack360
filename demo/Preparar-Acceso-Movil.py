@@ -9,7 +9,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "backend"))
 from app.db import connect, initialize, password_hash
 
-MOBILE = "req.url.path.startsWith('/api/mobile/')"
+MOBILE_API = "req.url.path.startsWith('/api/mobile/')"
+MOBILE = f"({MOBILE_API} || hasReqCookie('fieldtrack_android'))"
 
 
 def action(credentials):
@@ -33,7 +34,7 @@ def prepare(web_policy, mobile_policy, pin=None, demo_key=None):
     if mobile_policy.exists():
         old = json.loads(mobile_policy.read_text(encoding="utf-8-sig"))
         for rule in old.get("on_http_request", []):
-            if rule.get("expressions") == [MOBILE]:
+            if rule.get("expressions") in ([MOBILE], [MOBILE_API]):
                 saved = dict(entry.split(":", 1) for entry in credentials({"on_http_request": [rule]}))
     initialize()
     with connect() as db:

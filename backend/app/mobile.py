@@ -1,9 +1,12 @@
+from datetime import datetime
+
 from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .auth import Credentials, current_user, issue_session, verify_password
 from .db import connect
-from .shifts import list_shifts, start
-from .tracking import PositionBatch, record_batch, stop
+from .shifts import list_shifts, start, worker_shift
+from .route_history import PERU
+from .tracking import PositionBatch, Signal, heartbeat, record_batch, stop
 
 router = APIRouter(prefix="/api/mobile")
 
@@ -33,6 +36,13 @@ def shifts(user=Depends(worker)):
 
 @router.post("/shifts/{shift_id}/start")
 def start_shift(shift_id: int, user=Depends(worker)):
+    with connect() as db:
+        shift = worker_shift(db, shift_id, user)
+        if shift["finished_at"]:
+            raise HTTPException(409, "La jornada ya está cerrada.")
+        day = datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()
+        if not shift["started_at"] and day != datetime.now(PERU).date():
+            raise HTTPException(409, f"La jornada está programada para el {day:%d/%m/%Y} (hora del Perú).")
     return start(shift_id, user)
 
 
@@ -44,3 +54,8 @@ def positions(shift_id: int, body: PositionBatch, user=Depends(worker)):
 @router.post("/tracking/{shift_id}/stop")
 def stop_sharing(shift_id: int, user=Depends(worker)):
     return stop(shift_id, user)
+
+
+@router.post("/tracking/{shift_id}/heartbeat")
+def tracking_heartbeat(shift_id: int, body: Signal, user=Depends(worker)):
+    return heartbeat(shift_id,body,user)

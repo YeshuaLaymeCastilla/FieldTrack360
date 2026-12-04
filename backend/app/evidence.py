@@ -5,16 +5,16 @@ import sqlite3
 import time
 from io import BytesIO
 
-from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
+from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Response, UploadFile
 from PIL import Image, ImageOps
 
 from .auth import current_user, supervisor
 from .db import connect, event
-from .operations import activity_for
+from .operations import activity_for, has_active_route
 
 router = APIRouter(prefix="/api")
-MAX_BYTES = 8 * 1024 * 1024
-MAX_PIXELS = 25_000_000
+MAX_BYTES = 20 * 1024 * 1024
+MAX_PIXELS = 50_000_000
 
 
 def distance_m(lat, lon, target_lat, target_lon):
@@ -68,6 +68,7 @@ def inspect_photo(raw):
 def submit(
     activity_id: int, photo: UploadFile,
     note: str = Form(default="", max_length=600), user=Depends(current_user),
+    fieldtrack_android: str | None = Cookie(default=None),
 ):
     if user["role"] != "worker":
         raise HTTPException(403, "El trabajador asignado registra la evidencia.")
@@ -78,6 +79,8 @@ def submit(
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         activity = activity_for(db, activity_id, user)
+        if isinstance(fieldtrack_android,str) and not has_active_route(db,activity_id,user["id"]):
+            raise HTTPException(409,"Comienza la ruta desde Jornadas antes de enviar la evidencia.")
         target = (activity["lat"], activity["lon"])
         now = int(time.time()*1000)
         fix = db.execute("""
@@ -125,11 +128,11 @@ def submit(
 def read_photo(upload):
     raw = upload.file.read(MAX_BYTES + 1)
     if not raw or len(raw) > MAX_BYTES:
-        raise HTTPException(413,"Sube una imagen de hasta 8 MB.")
+        raise HTTPException(413,"Sube una imagen de hasta 20 MB.")
     try:
         metadata,preview = inspect_photo(raw)
     except (OSError,ValueError,SyntaxError,TypeError,ZeroDivisionError,Image.DecompressionBombError):
-        raise HTTPException(422,"Usa una foto JPEG, PNG o WebP de hasta 25 megapíxeles.")
+        raise HTTPException(422,"Usa una foto JPEG, PNG o WebP de hasta 50 megapíxeles.")
     return raw,metadata,preview
 
 

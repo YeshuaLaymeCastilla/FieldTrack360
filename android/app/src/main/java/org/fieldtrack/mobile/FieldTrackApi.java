@@ -72,7 +72,18 @@ final class FieldTrackApi {
                 }
             }
             int code = http.getResponseCode();
-            if (code < 200 || code >= 300) throw new HttpFailure(code, http.getHeaderField("WWW-Authenticate") != null);
+            if (code < 200 || code >= 300) {
+                String detail=null;
+                try (var input=http.getErrorStream(); var result=new ByteArrayOutputStream()) {
+                    if (input!=null) {
+                        byte[] buffer=new byte[1024];
+                        int count;
+                        while (result.size()<8192 && (count=input.read(buffer))!=-1) result.write(buffer,0,count);
+                        detail=new JSONObject(new String(result.toByteArray(),StandardCharsets.UTF_8)).optString("detail",null);
+                    }
+                } catch (Exception ignored) { /* Use the status when no JSON detail is available. */ }
+                throw new HttpFailure(code,http.getHeaderField("WWW-Authenticate")!=null,detail);
+            }
             for (var header : http.getHeaderFields().entrySet()) {
                 if (!"Set-Cookie".equalsIgnoreCase(header.getKey())) continue;
                 for (String value : header.getValue()) {
@@ -94,9 +105,9 @@ final class FieldTrackApi {
     static final class HttpFailure extends IOException {
         final int status;
         final boolean tunnelAuth;
-        HttpFailure(int status, boolean challenge) {
+        HttpFailure(int status, boolean challenge, String detail) {
             super(status == 401 ? (challenge ? "El enlace de ngrok rechazó el acceso." :
-                    "Sesión o credenciales de FieldTrack no válidas.") : "El servidor respondió " + status);
+                    "Sesión o credenciales de FieldTrack no válidas.") : detail!=null ? detail : "El servidor respondió " + status);
             this.status = status;
             this.tunnelAuth = status == 401 && challenge;
         }

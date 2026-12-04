@@ -1,6 +1,8 @@
 import { closeViewer, openViewer, stopSharing, syncSharing, toggleSharing } from "./tracking.js";
 import { shiftSummary, shiftPlan, shiftChoices, shiftCards } from "./shifts.js";
 
+const android = navigator.userAgent.includes("FieldTrackAndroid/");
+const native = (action, id="") => { window.location.href=`fieldtrack://${action}/${id}`; };
 const byId = id => document.getElementById(id);
 const content = byId("content");
 const auditFilters = { worker: "", period: "all", status: "", incident: "", search: "", from: "", to: "" };
@@ -91,6 +93,7 @@ async function run(action, button) {
 }
 
 function showLogin() {
+  if (android) { native("login"); return; }
   closeViewer();
   stopSharing(api).catch(() => {});
   Object.assign(state, { user: null, tab: "FieldTrack", id: null, ...auditFilters });
@@ -188,7 +191,11 @@ function notesMarkup(notes, supervisorView) {
 }
 
 function receipt(data) {
-  if (!data.evidence.length) return proofForm();
+  if (!data.evidence.length) {
+    if (android && !data.route_started) return `<div class="panel"><p>Comienza tu ruta en Jornadas para enviar la evidencia.</p>
+      <button type="button" data-tab="Jornadas">Ir a Jornadas</button></div>`;
+    return proofForm();
+  }
   const proof=data.evidence[0];
   return `<div class="receipt"><strong>Entrega recibida</strong><p>${date(proof.created_at)} · Hora del Perú</p>
     ${proof.note ? "<p>"+safe(proof.note)+"</p>" : ""}${notesMarkup(proof.notes,false)}</div>
@@ -248,10 +255,9 @@ async function details(a) {
   const map=`https://www.openstreetmap.org/?mlat=${a.lat}&mlon=${a.lon}#map=17/${a.lat}/${a.lon}`;
   return `<section class="panel activity-detail"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
     <p><strong>Destino</strong> ${safe([a.destination,a.city,a.department].filter(Boolean).filter((v,i,list)=>list.indexOf(v)===i).join(" · "))}</p>
-    ${a.category ? `<p><strong>Tipo</strong> ${safe(categories[a.category])}</p>`:""}
-    <p><strong>Responsable</strong> ${safe(a.worker)}</p>
+    <p>${a.category ? `<strong>Tipo de actividad:</strong> ${safe(categories[a.category])} - `:""}<strong>Responsable:</strong> ${safe(a.worker)}</p>
     <p><strong>Fecha límite</strong> ${date(a.due_utc)} (hora del Perú)</p>
-    ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · ${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</p>`:""}
+    ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · <span id="activity-seen" aria-live="polite">${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</span></p>`:""}
     </section>
     ${oversight && !data.evidence.length ? assignForm(fieldWorkers,a) : ""}
     <section class="panel"><h2>${oversight?"Revisión de evidencia":"Tu entrega"}</h2>
@@ -403,7 +409,7 @@ function auditTable(rows) {
 function cards(rows) {
   return rows.map(a => `<article class="panel split"><div><h3>${safe(a.title)}</h3>
     <p>Destino: ${safe(a.destination)}${a.city ? " · "+safe(a.city) : ""}</p>
-    ${a.category ? `<small>${safe(categories[a.category])}</small>` : ""}<small>Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
+    <small>${a.category ? `${safe(categories[a.category])} - ` : ""}Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
     <div class="actions">${a.open_incidents ? `<span class="badge observed">${a.open_incidents} abierta(s)</span>` : ""}
     ${badge(a.status)}${isSupervisor()? `<span class="badge">${a.opened_at?"Vista":"Aún no vista"}</span>`:""}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
     '<p class="panel muted">No hay actividades para este filtro.</p>';
@@ -426,6 +432,20 @@ function renderShiftChoices() {
   byId("shift-save").disabled = !choices.available;
 }
 
+function unplannedActivities() {
+  if (isSupervisor()) return "";
+  const linked=new Set(shiftRows.flatMap(shift=>shift.activities.map(activity=>activity.id)));
+  const today=calendar.format(new Date(shiftTime));
+  const pending=shiftActivities.filter(activity=>activity.status==="pending" && !linked.has(activity.id));
+  const visible=pending.filter(activity=>!shiftFilters.day || calendar.format(new Date(activity.due_utc))===shiftFilters.day);
+  if (!visible.length) return "";
+  return `<section class="panel"><h2>Actividades por iniciar</h2><ul class="shift-stops">
+    ${visible.map(activity=>`<li><strong>${safe(activity.title)}</strong><p>${safe(activity.destination)} · ${date(activity.due_utc)}</p>
+    ${calendar.format(new Date(activity.due_utc))<=today
+      ? `<button type="button" data-start-activity="${activity.id}">Comenzar ruta</button>`
+      : '<small>Disponible en la fecha programada.</small>'}</li>`).join("")}</ul></section>`;
+}
+
 function paintShifts() {
   const visible = shiftRows.filter(shift =>
     (!shiftFilters.day || calendar.format(new Date(shift.planned_start)) === shiftFilters.day) &&
@@ -435,8 +455,13 @@ function paintShifts() {
   const totals = `<section class="panel"><h2>${shiftFilters.day ? "Totales del día" : "Totales de la selección"}</h2>
     <p>${stops.length} asignadas · ${done} completadas · ${stops.length - done} sin completar ·
     ${stops.length ? Math.round(100 * done / stops.length) : 0}% de avance</p></section>`;
-  byId("shift-results").innerHTML = totals + (isSupervisor() ? shiftSummary(visible) : "") +
-    shiftCards(visible, shiftTime, isSupervisor(), date, safe, badge);
+  const results=byId("shift-results");
+  const markup=totals + (isSupervisor() ? shiftSummary(visible) : "") + unplannedActivities() +
+    shiftCards(visible, shiftTime, isSupervisor(), date, safe, badge, android);
+  if (results.lastMarkup!==markup) {
+    results.innerHTML=markup;
+    results.lastMarkup=markup;
+  }
   syncSharing();
 }
 
@@ -507,14 +532,19 @@ async function refreshVisible() {
   document.querySelectorAll("[data-shift-deadline]").forEach(warning => {
     warning.hidden=Date.now()<=Date.parse(warning.dataset.shiftDeadline);
   });
-  const proof=byId("proof-sync"), audit=byId("audit-results"), field=byId("field-results");
-  if (!state.user || busy || refreshActive || document.hidden || (!proof && !audit && !field)) return;
+  const proof=byId("proof-sync"), audit=byId("audit-results"), field=byId("field-results"), shifts=byId("shift-results");
+  if (!state.user || busy || refreshActive || document.hidden || (!proof && !audit && !field && !shifts)) return;
   const user=state.user, selected=state.id;
   refreshActive=true;
   try {
     if (proof) {
       const data=await api(activityPath(selected));
       if (!proof.isConnected || state.user!==user || busy) return;
+      const seen=byId("activity-seen");
+      if (seen) {
+        const label=data.opened_at?"Vista "+date(data.opened_at):"Aún no vista";
+        if (seen.textContent!==label) seen.textContent=label;
+      }
       const target=byId("activity-proof");
       const markup=supervisorProof(data);
       if (target.lastMarkup!==markup && !pendingReview && !target.contains(document.activeElement?.closest("form"))) {
@@ -533,6 +563,15 @@ async function refreshVisible() {
         }
       }
       proof.textContent="Actualización automática";
+    } else if (shifts) {
+      if (shifts.contains(document.activeElement?.closest("form"))) return;
+      if ([...shifts.querySelectorAll("form textarea, form input[type=file]")].some(input=>input.value)) return;
+      const [rows,data]=await Promise.all([api("/api/activities"),api("/api/shifts")]);
+      if (!shifts.isConnected || state.user!==user || busy || shifts.contains(document.activeElement?.closest("form"))) return;
+      shiftActivities=rows;
+      shiftRows=data.shifts;
+      // Keep the elapsed time fixed during polling to avoid re-rendering the open controls every tick.
+      paintShifts();
     } else {
       const [rows,items]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : []]);
       if (state.user!==user || busy || !(audit || field).isConnected) return;
@@ -714,7 +753,16 @@ byId("workspace").onclick = event => {
     run(render, button);
   } else if (button.dataset.sharePosition) {
     run(() => toggleSharing(Number(button.dataset.sharePosition), api), button);
+  } else if (button.dataset.startActivity) {
+    run(async()=>{
+      const shift=await api(`/api/shifts/from-activity/${Number(button.dataset.startActivity)}`,{});
+      if (android) { native("start",shift.id); return; }
+      await api(`/api/shifts/${shift.id}/start`,{});
+      await toggleSharing(shift.id,api);
+      await render();
+    },button);
   } else if (button.dataset.shift) {
+    if (android) { native(button.dataset.action,Number(button.dataset.shift)); return; }
     run(async () => {
       await api(`/api/shifts/${button.dataset.shift}/${button.dataset.action}`, {});
       await render();
@@ -825,7 +873,8 @@ content.onsubmit = event => {
         });
         payload.append("reports", JSON.stringify(reports));
         await api(`/api/shifts/${form.dataset.shiftId}/finish`, payload);
-        await stopSharing(api).catch(() => {});
+        if (android) native("stop");
+        else await stopSharing(api).catch(() => {});
         break;
       }
       case "shift-reschedule": {
@@ -890,3 +939,9 @@ try {
   showLogin();
 }
 
+
+window.addEventListener("fieldtrack-route-started",()=>{
+  state.tab="Jornadas";
+  state.id=null;
+  run(async()=>{await render();notice("Ruta iniciada · ubicación compartida.");});
+});

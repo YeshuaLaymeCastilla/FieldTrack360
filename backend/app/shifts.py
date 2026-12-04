@@ -8,9 +8,11 @@ from starlette.datastructures import UploadFile
 from .auth import current_user, supervisor
 from .db import connect, event
 from .evidence import MAX_BYTES, inspect_photo
+from .operations import activity_for
 from PIL import Image
 
 router = APIRouter(prefix="/api")
+PERU_TIME = timezone(timedelta(hours=-5))
 
 
 class Plan(BaseModel):
@@ -125,19 +127,84 @@ def worker_shift(db, shift_id, user):
     return shift
 
 
+@router.post("/shifts/from-activity/{activity_id}")
+def prepare_for_activity(activity_id: int, user=Depends(current_user)):
+    if user["role"]!="worker":
+        raise HTTPException(403,"La ruta la inicia el trabajador asignado.")
+    now=datetime.now(PERU_TIME)
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        activity=activity_for(db,activity_id,user)
+        if db.execute("SELECT 1 FROM evidence WHERE activity_id=?",(activity_id,)).fetchone():
+            raise HTTPException(409,"La actividad ya tiene evidencia.")
+        due=datetime.fromisoformat(activity["due"]).astimezone(PERU_TIME)
+        if due.date()>now.date():
+            raise HTTPException(409,"La actividad está programada para otro día.")
+        worker=user["id"]
+        existing=db.execute("""
+            SELECT s.id,s.finished_at FROM work_shift_activities a
+            JOIN work_shifts s ON s.id=a.shift_id WHERE a.activity_id=?
+        """,(activity_id,)).fetchone()
+        if existing:
+            if existing["finished_at"]:
+                raise HTTPException(409,"La jornada de esta actividad ya se cerró.")
+            return {"id":existing["id"]}
+        shift=db.execute("""
+            SELECT id FROM work_shifts WHERE worker_id=? AND finished_at IS NULL
+            AND (started_at IS NOT NULL OR (planned_start<=? AND planned_end>?))
+            ORDER BY started_at IS NOT NULL DESC,id LIMIT 1
+        """,(worker,utc(now),utc(now))).fetchone()
+        if shift:
+            shift_id=shift["id"]
+        else:
+            next_shift=db.execute("""
+                SELECT MIN(planned_start) FROM work_shifts
+                WHERE worker_id=? AND planned_start>?
+            """,(worker,utc(now))).fetchone()[0]
+            end=max(due,now+timedelta(minutes=30))
+            end=min(end,(now+timedelta(days=1)).replace(hour=0,minute=0,second=0,microsecond=0))
+            if next_shift:
+                end=min(end,datetime.fromisoformat(next_shift))
+            if utc(end)<=utc(now):
+                raise HTTPException(409,"Ya tienes otra jornada programada. Actualiza Jornadas.")
+            shift_id=db.execute("""
+                INSERT INTO work_shifts(worker_id,title,planned_start,planned_end) VALUES (?,?,?,?)
+            """,(worker,"Jornada de campo",utc(now),utc(end))).lastrowid
+        db.execute("INSERT INTO work_shift_activities VALUES (?,?)",(shift_id,activity_id))
+        event(db,activity_id,worker,"shift_link","Actividad incorporada a jornada de campo.")
+        return {"id":shift_id}
+
+
+def add_destination_fences(db, shift_id, created_at):
+    db.execute("""
+        INSERT INTO shift_geofences(shift_id,name,category,lat,lon,radius,created_at_ms)
+        SELECT DISTINCT link.shift_id,substr(trim(a.destination),1,100),'Otro',a.lat,a.lon,a.radius,?
+        FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
+        WHERE link.shift_id=? AND NOT EXISTS (
+            SELECT 1 FROM shift_geofences f WHERE f.shift_id=link.shift_id
+            AND f.lat=a.lat AND f.lon=a.lon AND f.radius=a.radius
+        )
+    """,(created_at,shift_id))
+
+
 @router.post("/shifts/{shift_id}/start")
 def start(shift_id: int, user=Depends(current_user)):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         shift = worker_shift(db, shift_id, user)
+        if shift["finished_at"]:
+            raise HTTPException(409,"La jornada ya está cerrada.")
+        moment=datetime.now(timezone.utc)
         if shift["started_at"]:
+            add_destination_fences(db,shift_id,int(moment.timestamp()*1000))
             return {"at": shift["started_at"]}
         if db.execute("""
             SELECT 1 FROM work_shifts WHERE worker_id=? AND started_at IS NOT NULL AND finished_at IS NULL
         """, (user["id"],)).fetchone():
             raise HTTPException(409, "Cierra la jornada activa antes de iniciar otra.")
-        now = utc(datetime.now(timezone.utc))
+        now=utc(moment)
         db.execute("UPDATE work_shifts SET started_at=? WHERE id=?", (now, shift_id))
+        add_destination_fences(db,shift_id,int(moment.timestamp()*1000))
     return {"at": now}
 
 

@@ -12,6 +12,8 @@
                 <category android:name="android.intent.category.LAUNCHER"/>
             </intent-filter>
         </activity>
+        <provider android:name=".CaptureFiles" android:authorities="${applicationId}.captures"
+            android:exported="false" android:grantUriPermissions="true"/>
         <service android:name=".RouteService" android:exported="false" android:foregroundServiceType="location"/>
     </application>
 </manifest>

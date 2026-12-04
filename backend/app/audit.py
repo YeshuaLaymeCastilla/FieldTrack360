@@ -10,7 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .auth import current_user, supervisor
 from .db import connect, event
-from .operations import activity_for
+from .operations import activity_for, has_active_route
 
 router = APIRouter(prefix="/api")
 
@@ -36,7 +36,7 @@ def detail(activity_id: int, user=Depends(current_user)):
             """, (activity_id,))]
             for receipt in receipts:
                 receipt["notes"] = notes_for(db,receipt["id"],False)
-            return {"evidence": receipts}
+            return {"evidence": receipts, "route_started": has_active_route(db,activity_id,user["id"])}
         photos = [dict(row) for row in db.execute("""
             SELECT e.id,e.lat,e.lon,e.distance,e.note,e.exif,e.flags,e.status,e.created_at,
                    EXISTS(SELECT 1 FROM evidence_originals o WHERE o.evidence_id=e.id) AS has_original,
@@ -54,7 +54,10 @@ def detail(activity_id: int, user=Depends(current_user)):
             if photo["distance"] < 0:
                 photo["lat"] = photo["lon"] = photo["distance"] = None
             photo["notes"] = notes_for(db,photo["id"],True)
-        return {"evidence": photos}
+        seen = db.execute("""
+            SELECT opened_at FROM activity_views WHERE activity_id=? AND worker_id=?
+        """,(activity_id,activity_for(db,activity_id,user)["worker_id"])).fetchone()
+        return {"evidence":photos,"opened_at":seen["opened_at"] if seen else None}
 
 
 def notes_for(db, evidence_id, supervisor_view):

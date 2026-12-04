@@ -47,8 +47,8 @@ def visit_events(fence, points):
             candidate = None
         prior = captured
         meters = distance_m(fence["lat"],fence["lon"],p["lat"],p["lon"])
-        inside = meters + p["accuracy"] <= fence["radius"]
-        outside = meters - p["accuracy"] >= fence["radius"] + 12
+        inside = meters <= fence["radius"] and p["accuracy"] <= max(6,min(25,fence["radius"]))
+        outside = meters - p["accuracy"] >= fence["radius"] + min(12,max(4,fence["radius"]*.25))
         state = "in" if inside and confirmed is None else "out" if outside and confirmed is not None else None
         if not state:
             candidate = None
@@ -93,7 +93,7 @@ def saved_places(user=Depends(supervisor)):
                 SELECT id,name,category,lat,lon,radius,'' AS city,'' AS department,1 AS preferred FROM saved_places
                 UNION ALL
                 SELECT -id,trim(destination),'Otro',lat,lon,radius,city,department,0
-                FROM activities WHERE trim(destination)<>''
+                FROM activities WHERE catalog_destination=1 AND trim(destination)<>''
             ), ranked AS (
                 SELECT *,row_number() OVER (
                     PARTITION BY lower(trim(name)),round(lat,5),round(lon,5)

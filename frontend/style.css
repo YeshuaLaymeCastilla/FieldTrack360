@@ -266,3 +266,5 @@ button.decision-modify{background:#ab2c3e;color:white}
 .destination-picker input{min-width:0;flex:1}
 .destination-picker button{min-width:44px}
 .company-brand img{filter:drop-shadow(0 0 1px #ffdce4) drop-shadow(0 0 2px #ffdce4)}
+
+.tracking-warning{color:#ffe3a8;font-weight:650}

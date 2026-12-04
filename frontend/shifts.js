@@ -76,7 +76,7 @@ function rescheduleForm(shift, activity, minimum) {
     <button>Guardar reprogramación</button></form></details>`;
 }
 
-export function shiftCards(shifts, now, supervisor, date, escape, badge) {
+export function shiftCards(shifts, now, supervisor, date, escape, badge, android = false) {
   const time = value => value ? date(value) : "—";
   return shifts.map(shift => {
     const active = shift.started_at && !shift.finished_at;
@@ -90,8 +90,8 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge) {
     const peruDate = new Date(Date.parse(shift.planned_start) - 5 * 3600000);
     peruDate.setUTCDate(peruDate.getUTCDate() + 1);
     const earliest = peruDate.toISOString().slice(0, 10) + "T00:00";
-    const controls = !supervisor && !shift.finished_at ? (active ? closureForm(shift, missing, escape) :
-      `<button data-shift="${shift.id}" data-action="start">Registrar salida</button>`) : "";
+    const controls = !supervisor && !shift.finished_at ? (active ? ((android ? `<button type="button" class="secondary" data-shift="${shift.id}" data-action="resume">Reanudar GPS</button>` : "") + closureForm(shift, missing, escape)) :
+      `<button data-shift="${shift.id}" data-action="start">Comenzar ruta</button>`) : "";
     const alert = active && missing.length ? `<p role="status" class="shift-warning" data-shift-deadline="${shift.planned_end}" ${now <= shift.planned_end ? "hidden" : ""}>
       Venció el plazo de la jornada. Quedan ${missing.length} entregas sin completar. Documenta qué pasó antes de cerrar.</p>` : "";
     const timeline = shift.activities.map(activity => `<li class="${activity.previous_start || activity.next_start ? "carried-stop" : ""}">
@@ -112,7 +112,7 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge) {
       <div><dt>Salida real</dt><dd>${time(shift.started_at)}</dd></div>
       <div><dt>Cierre real</dt><dd>${time(shift.finished_at)}</dd></div>
       <div><dt>Planificada</dt><dd>${budget}</dd></div><div><dt>Duración real</dt><dd>${actual}</dd></div></dl>
-      ${alert}${active && !supervisor ? `<div class="panel"><button class="secondary" data-share-position="${shift.id}">Compartir ubicación</button><p class="muted" role="status">Ubicación sin compartir.</p></div>` : ""}${controls}<details class="shift-stops" ${!shift.finished_at || shift.activities.some(activity => activity.reason) ? "open" : ""}>
+      ${alert}${active && !supervisor && !android ? `<div class="panel"><button class="secondary" data-share-position="${shift.id}">Compartir ubicación</button><p class="muted" role="status">Ubicación sin compartir.</p></div>` : ""}${controls}<details class="shift-stops" ${!shift.finished_at || shift.activities.some(activity => activity.reason) ? "open" : ""}>
       <summary>Actividades de la jornada (${shift.activities.length})</summary><ul>${timeline}</ul></details></article>`;
   }).join("") || '<p class="panel muted">No hay jornadas para esta selección.</p>';
 }

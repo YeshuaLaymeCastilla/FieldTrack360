@@ -430,13 +430,16 @@ export async function openNational(content,api,safe,trailSegments) {
       routes=result.routes;
       const rows=routes.map(route=>{
         const p=route.points.at(-1);
-        const recent=p && Date.now()-p.captured_at_ms<=15000;
+        const status={live:"En vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",
+          no_gps:"Conectado · sin lectura GPS reciente",mocked:"Ubicación simulada detectada"}[route.health] || "Sin compartir";
+        const lastContact=route.signal_at ? `<small>Último contacto: ${hour.format(new Date(route.signal_at*1000))}</small>` : "";
+        const warning=route.warning ? `<small class="tracking-warning">Revisar: ${safe(route.warning)} · ${hour.format(new Date(route.warning_at*1000))}</small>` : "";
         const speed=p?.speed_mps==null ? "Velocidad sin dato" : `${Math.round(p.speed_mps*3.6)} km/h`;
         const battery=p?.battery_pct==null ? "Batería sin dato" : `Batería ${p.battery_pct}%`;
         const time=p ? `<small>${hour.format(new Date(p.captured_at_ms))} · ±${Math.round(p.accuracy)} m${staySummary(route.points)}</small>` : "";
         return `<button class="national-worker secondary" type="button" data-worker="${route.worker_id}">
           <strong style="color:${colour(route.worker_id)}">${safe(route.name)}</strong>
-          <span>${recent?"En vivo":route.last_seen?"Sin lecturas recientes":"Sin compartir"}</span>
+          <span>${status}</span>${lastContact}${warning}
           ${p ? `<small>${speed} · ${battery}</small>` : ""}${time}</button>`;
       }).join("");
       const roster=get("national-workers");

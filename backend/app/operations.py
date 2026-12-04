@@ -42,6 +42,13 @@ def activity_for(db, activity_id, user):
     return row
 
 
+def has_active_route(db, activity_id, worker_id):
+    return db.execute("""
+        SELECT 1 FROM work_shift_activities a JOIN work_shifts s ON s.id=a.shift_id
+        WHERE a.activity_id=? AND s.worker_id=? AND s.started_at IS NOT NULL AND s.finished_at IS NULL
+    """, (activity_id,worker_id)).fetchone() is not None
+
+
 @router.get("/workers")
 def workers(user=Depends(supervisor)):
     with connect() as db:
@@ -72,7 +79,7 @@ def assign(body: Assignment, user=Depends(supervisor)):
             raise HTTPException(422, "Selecciona un trabajador válido.")
         due = body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
         activity_id = db.execute("""
-            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius,city,department,category) VALUES (?,?,?,?,?,?,?,?,?,?)
+            INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius,city,department,category,catalog_destination) VALUES (?,?,?,?,?,?,?,?,?,?,1)
         """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius,
               body.city, body.department, body.category)).lastrowid
         event(db, activity_id, user["id"], "assignment", "Actividad asignada.")

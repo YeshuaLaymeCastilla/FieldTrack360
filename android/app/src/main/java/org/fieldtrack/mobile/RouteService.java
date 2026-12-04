@@ -25,7 +25,7 @@ import org.json.JSONObject;
 
 public final class RouteService extends Service implements LocationListener {
     private static final String CHANNEL = "fieldtrack_route";
-    private static final String VISITS = "fieldtrack_visits";
+    private static final String VISITS = "fieldtrack_visit_bell_v2";
     private static final String STOP = "org.fieldtrack.mobile.STOP";
     private static final int NOTIFICATION = 12;
     private final ScheduledExecutorService network = Executors.newSingleThreadScheduledExecutor();
@@ -36,7 +36,9 @@ public final class RouteService extends Service implements LocationListener {
     private String username;
     private String password;
     private int shiftId;
-    private long lastFix;
+    private volatile long lastFix;
+    private volatile boolean lastMocked;
+    private long lastPing;
     private long lastGpsFix;
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
@@ -54,7 +56,7 @@ public final class RouteService extends Service implements LocationListener {
                 NotificationManager.IMPORTANCE_LOW));
         NotificationChannel visits = new NotificationChannel(VISITS, "Avisos de entrada y salida",
                 NotificationManager.IMPORTANCE_HIGH);
-        visits.setSound(android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION),
+        visits.setSound(android.net.Uri.parse("android.resource://"+getPackageName()+"/raw/route_chime"),
                 new android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build());
         notifications.createNotificationChannel(visits);
@@ -103,11 +105,12 @@ public final class RouteService extends Service implements LocationListener {
         if (LocationManager.NETWORK_PROVIDER.equals(location.getProvider()) &&
                 captured - lastGpsFix < 15000) return;
         if (LocationManager.GPS_PROVIDER.equals(location.getProvider())) lastGpsFix = captured;
+        lastMocked=android.os.Build.VERSION.SDK_INT>=31 ? location.isMock() : location.isFromMockProvider();
         lastFix = captured;
         try {
             JSONObject fix = new JSONObject()
                     .put("lat",location.getLatitude()).put("lon",location.getLongitude())
-                    .put("accuracy",location.getAccuracy()).put("captured_at_ms",captured);
+                    .put("accuracy",location.getAccuracy()).put("captured_at_ms",captured).put("mocked",lastMocked);
             if (location.hasSpeed() && location.getSpeed() >= 0 && location.getSpeed() <= 125) {
                 fix.put("speed_mps", location.getSpeed());
             }
@@ -134,8 +137,18 @@ public final class RouteService extends Service implements LocationListener {
                 if (batch.size() == 100) break;
             }
         }
-        if (batch.isEmpty()) return;
         try {
+            if (batch.isEmpty()) {
+                long now=android.os.SystemClock.elapsedRealtime();
+                if (now-lastPing<5000) return;
+                lastPing=now;
+                boolean fresh=System.currentTimeMillis()-lastFix<15000;
+                String state=fresh ? (lastMocked ? "mocked" : "online") : "no_gps";
+                api.requestWithRenewal("/api/mobile/tracking/"+shiftId+"/heartbeat",
+                        new JSONObject().put("state",state),username,password);
+                if (!fresh) update("Conectado · esperando una lectura GPS reciente.");
+                return;
+            }
             JSONObject response = api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",
                     new JSONObject().put("points",new JSONArray(batch)),username,password);
             notifyTransitions(response.optJSONArray("transitions"));
@@ -143,8 +156,10 @@ public final class RouteService extends Service implements LocationListener {
             synchronized (queue) {
                 while (!queue.isEmpty() && queue.peekFirst().optLong("captured_at_ms") <= sentThrough) queue.removeFirst();
             }
-            if (!ended.get()) update("Ubicación enviada · precisión ±"
-                    + Math.round(batch.get(batch.size() - 1).getDouble("accuracy")) + " m.");
+            JSONObject latest=batch.get(batch.size()-1);
+            if (!ended.get()) update(latest.optBoolean("mocked") ?
+                    "Ubicación simulada detectada. Punto descartado." :
+                    "Ubicación enviada · precisión ±"+Math.round(latest.getDouble("accuracy"))+" m.");
         } catch (FieldTrackApi.HttpFailure failure) {
             if (failure.status == 401 || failure.status == 404 || failure.status == 409) stopSelf();
             else if (!ended.get()) update("Error de conexión. Reintentando.");
@@ -196,6 +211,11 @@ public final class RouteService extends Service implements LocationListener {
                 .setContentTitle("FieldTrack comparte tu ubicación")
                 .setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
                 .addAction(new Notification.Action.Builder(null,"Detener",stop).build()).build();
+    }
+
+    @Override public void onTaskRemoved(Intent rootIntent) {
+        stopSelf();
+        super.onTaskRemoved(rootIntent);
     }
 
     @Override public void onDestroy() {

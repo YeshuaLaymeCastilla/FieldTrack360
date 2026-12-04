@@ -165,3 +165,11 @@ CREATE TABLE IF NOT EXISTS evidence_decisions (
     reason TEXT NOT NULL,
     decided_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
 );
+
+CREATE TABLE IF NOT EXISTS route_signals (
+    shift_id INTEGER PRIMARY KEY REFERENCES work_shifts(id) ON DELETE CASCADE,
+    received_at INTEGER NOT NULL,
+    state TEXT NOT NULL,
+    warning TEXT,
+    warning_at INTEGER
+);

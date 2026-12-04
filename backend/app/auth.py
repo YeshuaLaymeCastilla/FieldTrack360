@@ -55,7 +55,9 @@ def issue_session(db, user, response):
 
 
 @router.post("/login")
-def login(body: Credentials, response: Response):
+def login(body: Credentials, response: Response, fieldtrack_android: str | None = Cookie(default=None)):
+    if fieldtrack_android is not None:
+        raise HTTPException(403, "Inicia sesión desde la pantalla de acceso de la aplicación.")
     with connect() as db:
         user = db.execute("SELECT * FROM users WHERE username=?", (body.username.strip().lower(),)).fetchone()
         verify_password(body.password, user)

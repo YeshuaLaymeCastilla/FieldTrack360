@@ -50,6 +50,8 @@ def initialize():
         for column in ("city", "department", "category"):
             if column not in activity_columns:
                 db.execute(f"ALTER TABLE activities ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
+        if "catalog_destination" not in activity_columns:
+            db.execute("ALTER TABLE activities ADD COLUMN catalog_destination INTEGER NOT NULL DEFAULT 0")
         # Existing sample destinations carry an explicit city after the comma.
         for city in ("Arequipa", "Lima", "Tacna", "Puno", "Moquegua"):
             db.execute("""
