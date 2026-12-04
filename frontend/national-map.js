@@ -131,7 +131,7 @@ export async function openNational(content,api,safe,trailSegments) {
     </fieldset>
     <div class="national-map-area"><div id="national-map" aria-label="Mapa continuo de Perú y recorridos"></div>
     <aside class="saved-places"><h3>Lugares guardados</h3><label>Buscar lugar<input id="national-place-search" type="search" placeholder="Nombre o tipo"></label>
-      <div id="national-saved"></div><button type="button" class="secondary" id="national-save-mode">Guardar punto del mapa</button></aside></div>
+      <div id="national-saved"></div></aside></div>
     <p class="muted" id="national-notice" role="status"></p>
     <div class="national-details">
       <div><h3>Ejecutivos</h3><div id="national-workers"></div></div>
@@ -140,15 +140,6 @@ export async function openNational(content,api,safe,trailSegments) {
        <button type="button" class="secondary" id="national-history">Ver jornadas</button></div>
        <div id="national-recorded-days" class="actions"></div>
        <div id="national-jobs"></div><div id="national-places"></div>
-       <details id="national-new"><summary>Configurar lugar o geocerca</summary>
-       <form id="national-fence">
-        <div class="fields"><label>Nombre<input name="name" required maxlength="100"></label>
-        <label>Tipo<select name="category"><option>Distribuidor</option><option>Almacén</option><option>Hotel</option><option>Restaurante</option><option>Otro</option></select></label>
-        <label>Radio (m)<input name="radius" type="number" min="30" max="1000" value="100" required></label></div>
-        <p class="muted">Acerca el mapa para ver lugares. Selecciona el lugar o marca un punto.</p>
-        <div class="fields"><label>Latitud<input name="lat" type="number" step="any" required readonly></label>
-        <label>Longitud<input name="lon" type="number" step="any" required readonly></label></div><button type="submit">Agregar a jornada</button><button class="secondary" type="submit" data-save-place>Guardar en lugares</button>
-       </form></details>
       </div>
     </div>
   </section>`;
@@ -169,12 +160,7 @@ export async function openNational(content,api,safe,trailSegments) {
   map.addControl(new maplibregl.NavigationControl(),"top-right");
   map.addControl(new maplibregl.ScaleControl({unit:"metric"}),"bottom-left");
   let routes=[], selected=null, archive=null, historyMode=false, busy=false, detailToken=0;
-  let snapshot, saved=[], saveMode=false, historyRequest=0;
-  function formPlace(place) {
-    const form=get("national-fence");
-    for (const key of ["name","category","lat","lon"]) form.elements[key].value=place[key];
-    form.elements.radius.value=Math.min(1000,Math.max(30,place.radius));
-  }
+  let snapshot, saved=[], historyRequest=0;
   function paintSaved() {
     const term=get("national-place-search").value.trim().toLocaleLowerCase("es");
     get("national-saved").innerHTML=saved.filter(place=>!term || (place.name+" "+place.category).toLocaleLowerCase("es").includes(term))
@@ -191,32 +177,24 @@ export async function openNational(content,api,safe,trailSegments) {
     const place=saved.find(item=>item.id===Number(button?.dataset.place));
     if (!place) return;
     map.easeTo({center:[place.lon,place.lat],zoom:15.5,duration:400});
-    formPlace(place);
-    if (activeShift()) {
-      get("national-new").hidden=false;
-      get("national-new").open=true;
-      notice.textContent="Lugar seleccionado. Pulsa Agregar a jornada para usarlo como geocerca.";
-    }
-  };
-  get("national-save-mode").onclick=()=>{
-    saveMode=true;
-    get("national-new").hidden=false;
-    get("national-new").open=true;
-    paintParadas();
-    notice.textContent="Pulsa un lugar o punto del mapa y guarda sus datos.";
   };
   loadPlaces().catch(error=>{if(el.isConnected) notice.textContent=error.message;});
   const showable = () => historyMode ? (archive ? [archive] : []) :
     selected === null ? routes : routes.filter(route=>route.worker_id===selected);
   const activeShift = () => historyMode ? archive?.id : routes.find(r=>r.worker_id===selected)?.id;
+  const shownFences=()=>historyMode ? archive?.geofences ?? [] : showable().flatMap(route=>{
+    const verified=archive?.id===route.id ? archive.geofences : [];
+    const visits=new Map(verified.map(fence=>[fence.id,fence.visits]));
+    return (route.geofences ?? []).map(fence=>({...fence,visits:visits.get(fence.id) ?? []}));
+  });
   const mapData = () => {
     if (map.getSource("tracking")) {
-      map.getSource("tracking").setData(featuresFor(showable(),archive?.geofences ?? [],trailSegments));
+      map.getSource("tracking").setData(featuresFor(showable(),shownFences(),trailSegments));
     }
   };
   function fit() {
     const points=showable().flatMap(route=>route.points || []).filter(p=>p.accuracy<=80);
-    if (!points.length && archive?.geofences?.length) points.push(...archive.geofences);
+    points.push(...shownFences());
     if (!points.length) {
       map.fitBounds(PERU,{padding:20,duration:550});
       return;
@@ -230,20 +208,7 @@ export async function openNational(content,api,safe,trailSegments) {
     if (!map.getLayer("places")) return;
     const selectedFeature=map.queryRenderedFeatures(event.point,{layers:["places","places-dot","cities","streets"]})[0];
     const name=selectedFeature?.properties?.name || "";
-    if (!get("national-new").open) {
-      if (name) new maplibregl.Popup().setLngLat(event.lngLat).setText(name).addTo(map);
-      return;
-    }
-    const form=get("national-fence");
-    const at=selectedFeature?.geometry.type === "Point" ? selectedFeature.geometry.coordinates : [event.lngLat.lng,event.lngLat.lat];
-    form.elements.lat.value=at[1].toFixed(6);
-    form.elements.lon.value=at[0].toFixed(6);
-    if (name && !form.elements.name.value) form.elements.name.value=name;
-    if (name) {
-      const kind=selectedFeature.properties.kind;
-      if (kind==="hotel" || kind==="motel") form.elements.category.value="Hotel";
-      if (kind==="restaurant" || kind==="cafe") form.elements.category.value="Restaurante";
-    }
+    if (name) new maplibregl.Popup().setLngLat(event.lngLat).setText(name).addTo(map);
   });
   const controls = {
     roads:["roads","streets"], borders:["departments","provinces"],
@@ -284,11 +249,7 @@ export async function openNational(content,api,safe,trailSegments) {
 
   function paintParadas() {
     const area=get("national-places");
-    get("national-new").hidden=(!activeShift() || !!archive?.finished_at) && !saveMode;
-    const addButton=get("national-fence").querySelector("button:not([data-save-place])");
-    addButton.disabled=!activeShift() || !!archive?.finished_at;
-    const clock=ms=>hour.format(new Date(ms));
-    const stops=archive?.geofences ?? [];
+    const stops=shownFences();
     const verified=stops.filter(fence=>fence.visits.length).length;
     let priorEntry=null;
     const cards=stops.map((fence,index)=>{
@@ -296,7 +257,7 @@ export async function openNational(content,api,safe,trailSegments) {
       const lateOrder=entry!=null && priorEntry!=null && entry<priorEntry;
       if (entry!=null) priorEntry=Math.max(priorEntry ?? entry,entry);
       return `
-      <article class="national-stop"><strong>${index+1}. ${safe(fence.name)}</strong> · ${safe(fence.category)} · ${fence.radius} m
+      <article class="national-stop"><strong>${index+1}. ${safe(fence.name)}</strong> · ${safe(fence.destination)} · Radio ${fence.radius} m
       ${lateOrder ? '<span class="badge observed">Visitada fuera del orden previsto</span>' : ""}
       ${fence.visits.length ? '<ul>'+fence.visits.map(visit=>{
         const duration=Math.floor(((visit.exit_at || visit.signal_lost_at || visit.entry_at)-visit.entry_at)/60000);
@@ -305,7 +266,11 @@ export async function openNational(content,api,safe,trailSegments) {
         return `<li>Entrada ${visitTime(visit.entry_at)} · ${result}</li>`;
       }).join("")+"</ul>" : '<p class="muted">Sin entrada confirmada.</p>'}</article>`;
     });
-    area.innerHTML=stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "";
+    const labels={offline:"Sin contacto con el teléfono",reconnected:"Conexión recuperada",closed:"App cerrada",
+      stopped:"Ubicación detenida",closed:"App cerrada",network_lost:"El teléfono perdió la conexión",no_gps:"Teléfono conectado, sin GPS",gps_restored:"Lecturas GPS recuperadas"};
+    const timeline=(archive?.incidents ?? []).map(event=>`<li>${visitTime(event.at*1000)} · ${safe(labels[event.kind] ?? event.kind)}</li>`).join("");
+    const history=timeline ? '<h4>Historial de conexión</h4><ul>'+timeline+'</ul>' : '';
+    area.innerHTML=(stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "")+history;
   }
 
   async function details(id, zoom = false) {
@@ -393,29 +358,6 @@ export async function openNational(content,api,safe,trailSegments) {
     try { await details(activeShift()); }
     catch(error) { notice.textContent=error.message; }
   };
-  get("national-fence").onsubmit=async event=>{
-    event.preventDefault();
-    const id=activeShift();
-    const fields=Object.fromEntries(new FormData(event.target));
-    const saving=event.submitter?.hasAttribute("data-save-place");
-    if ((!saving && !id) || !fields.lat || !fields.lon) {
-      notice.textContent="Marca un lugar en el mapa. Para agregarlo a una jornada, selecciónala primero.";
-      return;
-    }
-    try {
-      if (saving) {
-        await api("/api/route-history/places",fields);
-        await loadPlaces();
-        notice.textContent="Lugar guardado en el catálogo.";
-        return;
-      }
-      await api(`/api/route-history/${id}/geofences`,fields);
-      event.target.reset();
-      await details(id);
-      notice.textContent="Parada guardada. Las entradas y salidas se verificarán con las próximas lecturas.";
-    } catch(error) { notice.textContent=error.message; }
-  };
-
   async function poll() {
     if (busy || document.hidden || !el.isConnected) return;
     busy=true;
@@ -430,7 +372,7 @@ export async function openNational(content,api,safe,trailSegments) {
       routes=result.routes;
       const rows=routes.map(route=>{
         const p=route.points.at(-1);
-        const status={live:"En vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",
+        const status={live:"En vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",closed:"App cerrada",
           no_gps:"Conectado · sin lectura GPS reciente",mocked:"Ubicación simulada detectada"}[route.health] || "Sin compartir";
         const lastContact=route.signal_at ? `<small>Último contacto: ${hour.format(new Date(route.signal_at*1000))}</small>` : "";
         const warning=route.warning ? `<small class="tracking-warning">Revisar: ${safe(route.warning)} · ${hour.format(new Date(route.warning_at*1000))}</small>` : "";
@@ -448,8 +390,8 @@ export async function openNational(content,api,safe,trailSegments) {
         roster.dataset.rendered=rows;
       }
       roster.querySelectorAll("[data-worker]").forEach(button=>button.setAttribute("aria-pressed",String(!historyMode && Number(button.dataset.worker)===selected)));
-      if (!historyMode) mapData();
-      if (!historyMode && selected!==null && activeShift() && (!poll.detailAt || Date.now()-poll.detailAt>15000)) {
+      if (!historyMode) { mapData(); paintParadas(); }
+      if (!historyMode && selected!==null && activeShift() && (!poll.detailAt || Date.now()-poll.detailAt>2400)) {
         poll.detailAt=Date.now();
         await details(activeShift());
       }

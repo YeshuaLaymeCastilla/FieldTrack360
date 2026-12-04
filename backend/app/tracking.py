@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, supervisor
 from .db import connect
 from .shifts import worker_shift
-from .route_history import readable_readings, visit_events
+from .route_history import activity_fences, readable_readings, visit_events
 from .evidence import distance_m
 
 router = APIRouter(prefix="/api/tracking")
@@ -50,7 +50,13 @@ class CapturedPosition(Position):
     mocked: bool = False
 
 
+class ClientIncident(BaseModel):
+    kind: Literal["network_lost","closed"]
+    at: int = Field(gt=0)
+
+
 class PositionBatch(BaseModel):
+    incidents: list[ClientIncident] = Field(default_factory=list,max_length=20)
     points: list[CapturedPosition] = Field(min_length=1,max_length=100)
 
 
@@ -98,15 +104,36 @@ def record_batch(shift_id: int, body: PositionBatch, user=Depends(current_user))
                 ORDER BY COALESCE(captured_at_ms,received_at*1000) DESC LIMIT -1 OFFSET 1800
             )
         """, (shift_id, shift_id))
+        record_client_incidents(db,shift_id,body.incidents,now)
         visits = recent_transitions(db, shift_id, now) if accepted else []
-    return {"received_at":now,"transitions":visits}
+    return {"received_at":now,"server_ms":int(time.time()*1000),"transitions":visits}
 
 
 class Signal(BaseModel):
+    incidents: list[ClientIncident] = Field(default_factory=list,max_length=20)
     state: Literal["online","no_gps","mocked"]
 
 
+def add_incident(db,shift_id,at,kind):
+    db.execute("INSERT OR IGNORE INTO route_incidents(shift_id,at,kind) VALUES (?,?,?)",(shift_id,at,kind))
+
+
+def record_client_incidents(db,shift_id,incidents,now):
+    for entry in incidents:
+        if now-86400<=entry.at<=now+60:
+            add_incident(db,shift_id,min(entry.at,now),entry.kind)
+
+
 def save_signal(db, shift_id, state, warning, now):
+    previous=db.execute("SELECT received_at,state FROM route_signals WHERE shift_id=?",(shift_id,)).fetchone()
+    if previous and previous["state"] in ("online","no_gps","mocked") and now-previous["received_at"]>18:
+        add_incident(db,shift_id,previous["received_at"]+18,"offline")
+        if state not in ("stopped","closed"):
+            add_incident(db,shift_id,now,"reconnected")
+    if (not previous or previous["state"]!=state) and state in ("no_gps","stopped","closed"):
+        add_incident(db,shift_id,now,state)
+    if previous and previous["state"]=="no_gps" and state=="online":
+        add_incident(db,shift_id,now,"gps_restored")
     db.execute("""
         INSERT INTO route_signals(shift_id,received_at,state,warning,warning_at)
         VALUES (?,?,?,?,?)
@@ -123,12 +150,15 @@ def heartbeat(shift_id, body, user):
         if not shift["started_at"] or shift["finished_at"]:
             raise HTTPException(409,"La jornada ya no está activa.")
         warning="Android marcó una ubicación simulada." if body.state=="mocked" else None
-        save_signal(db,shift_id,body.state,warning,int(time.time()))
-    return {"ok":True}
+        now=int(time.time())
+        save_signal(db,shift_id,body.state,warning,now)
+        record_client_incidents(db,shift_id,body.incidents,now)
+        visits=recent_transitions(db,shift_id,now)
+    return {"ok":True,"server_ms":int(time.time()*1000),"transitions":visits}
 
 
 def recent_transitions(db, shift_id, now):
-    fences = db.execute("SELECT * FROM shift_geofences WHERE shift_id=?", (shift_id,)).fetchall()
+    fences = activity_fences(db,shift_id)
     if not fences:
         return []
     start = min(fence["created_at_ms"] for fence in fences)
@@ -142,19 +172,19 @@ def recent_transitions(db, shift_id, now):
             for kind, key in (("entry","entry_at"),("exit","exit_at")):
                 captured = visit[key]
                 if captured is not None and captured >= (now-180)*1000:
-                    transitions.append({"id":f"{fence['id']}:{kind}:{captured}",
+                    transitions.append({"id":f"{shift_id}:{fence['id']}:{kind}:{captured}",
                                         "kind":kind,"name":fence["name"],"at_ms":captured})
     return sorted(transitions,key=lambda event:event["at_ms"])
 
 
 
 @router.post("/{shift_id}/stop")
-def stop(shift_id: int, user=Depends(current_user)):
+def stop(shift_id: int, user=Depends(current_user), reason="stopped"):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         worker_shift(db, shift_id, user)
         db.execute("DELETE FROM shift_location_points WHERE shift_id=?", (shift_id,))
-        save_signal(db,shift_id,"stopped",None,int(time.time()))
+        save_signal(db,shift_id,reason,None,int(time.time()))
     return {"ok": True}
 
 
@@ -186,6 +216,24 @@ def overview(response: Response, user=Depends(supervisor)):
             WHERE u.role='worker' ORDER BY u.name,u.id
         """)]
         by_id = {route["id"]: route for route in routes if route["id"] is not None}
+        by_worker={route["worker_id"]:route for route in routes}
+        for route in routes:
+            route["geofences"]=activity_fences(db,route["id"]) if route["id"] else []
+        for row in db.execute("""
+            SELECT a.worker_id,a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius
+            FROM activities a JOIN activity_report report ON report.id=a.id
+            LEFT JOIN work_shift_activities link ON link.activity_id=a.id
+            LEFT JOIN work_shifts s ON s.id=link.shift_id
+            WHERE report.status='pending'
+              AND (link.shift_id IS NULL OR (s.started_at IS NULL AND s.finished_at IS NULL))
+              AND date(a.due,'-5 hours')=date('now','-5 hours') ORDER BY a.due,a.id
+        """):
+            route=by_worker.get(row["worker_id"])
+            if route:
+                entry=dict(row)
+                entry["visits"]=[]
+                route["geofences"].append(entry)
+
         for row in db.execute("""
             SELECT p.shift_id,p.lat,p.lon,p.accuracy,p.received_at,COALESCE(p.captured_at_ms,p.received_at*1000) AS captured_at_ms,
                    h.speed_mps,h.battery_pct FROM shift_location_points p
@@ -200,8 +248,8 @@ def overview(response: Response, user=Depends(supervisor)):
             by_id[point.pop("shift_id")]["points"].append(point)
     for route in routes:
         signal=route["signal_at"]
-        if route["signal_state"]=="stopped":
-            route["health"]="stopped"
+        if route["signal_state"] in ("stopped","closed"):
+            route["health"]=route["signal_state"]
         elif signal is not None and now-signal>18:
             route["health"]="offline"
         elif route["signal_state"]=="mocked":

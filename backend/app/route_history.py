@@ -30,6 +30,16 @@ def readable_readings(db, shift_id, points, now):
     db.execute("DELETE FROM gps_history WHERE captured_at_ms < ?", (now * 1000 - RETENTION_MS,))
 
 
+def activity_fences(db, shift_id):
+    return [dict(row) for row in db.execute("""
+        SELECT a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius,
+               1000*max(unixepoch(a.created_at),coalesce(unixepoch(s.started_at),0)) AS created_at_ms
+        FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
+        JOIN work_shifts s ON s.id=link.shift_id
+        WHERE link.shift_id=? ORDER BY a.due,a.id
+    """,(shift_id,))]
+
+
 def visit_events(fence, points):
     visits = []
     confirmed = None
@@ -47,7 +57,7 @@ def visit_events(fence, points):
             candidate = None
         prior = captured
         meters = distance_m(fence["lat"],fence["lon"],p["lat"],p["lon"])
-        inside = meters <= fence["radius"] and p["accuracy"] <= max(6,min(25,fence["radius"]))
+        inside = meters <= fence["radius"] and p["accuracy"] <= max(12,min(25,fence["radius"]*1.25))
         outside = meters - p["accuracy"] >= fence["radius"] + min(12,max(4,fence["radius"]*.25))
         state = "in" if inside and confirmed is None else "out" if outside and confirmed is not None else None
         if not state:
@@ -160,7 +170,16 @@ def route(shift_id: int, day: date, response: Response, user=Depends(supervisor)
                     AND h.captured_at_ms=COALESCE(p.captured_at_ms,p.received_at*1000))
             ORDER BY captured_at_ms
         """,(shift_id,max(since-3600000,cutoff),until,shift_id,max(since-3600000,cutoff),until))]
-        fences=[dict(row) for row in db.execute("SELECT * FROM shift_geofences WHERE shift_id=? ORDER BY id",(shift_id,))]
+        fences=activity_fences(db,shift_id)
+        incidents=[dict(row) for row in db.execute("""
+            SELECT at,kind FROM route_incidents WHERE shift_id=? AND at>=? AND at<? ORDER BY at
+        """,(shift_id,since//1000,until//1000))]
+        signal=db.execute("SELECT received_at,state FROM route_signals WHERE shift_id=?",(shift_id,)).fetchone()
+        if signal and not shift["finished_at"] and signal["state"] in ("online","mocked","no_gps"):
+            stamp=signal["received_at"]+18
+            if since//1000<=stamp<until//1000 and stamp<int(time.time()):
+                if not any(event["at"]==stamp and event["kind"]=="offline" for event in incidents):
+                    incidents.append({"at":stamp,"kind":"offline"})
     for fence in fences:
         fence["visits"]=[v for v in visit_events(fence,readings)
                          if (v["exit_at"] or v["signal_lost_at"] or until) >= since]
@@ -169,26 +188,6 @@ def route(shift_id: int, day: date, response: Response, user=Depends(supervisor)
     if len(points)>3500:
         spacing=(len(points)-1)/3499
         points=[points[round(i*spacing)] for i in range(3500)]
-    return dict(shift) | {"points":points,"geofences":fences}
+    return dict(shift) | {"points":points,"geofences":fences,"incidents":incidents}
 
 
-@router.post("/{shift_id}/geofences", status_code=201)
-def add_geofence(shift_id: int, fence: Geofence, user=Depends(supervisor)):
-    name=fence.name.strip()
-    if not name:
-        raise HTTPException(422,"Escribe un nombre para la geocerca.")
-    with connect() as db:
-        db.execute("BEGIN IMMEDIATE")
-        shift=db.execute("SELECT finished_at FROM work_shifts WHERE id=?",(shift_id,)).fetchone()
-        if not shift:
-            raise HTTPException(404,"Jornada no disponible.")
-        if shift["finished_at"]:
-            raise HTTPException(409,"La jornada ya está cerrada.")
-        count=db.execute("SELECT COUNT(*) FROM shift_geofences WHERE shift_id=?",(shift_id,)).fetchone()[0]
-        if count>=60:
-            raise HTTPException(409,"La jornada ya tiene 60 geocercas.")
-        identifier=db.execute("""
-            INSERT INTO shift_geofences(shift_id,name,category,lat,lon,radius,created_at_ms)
-            VALUES (?,?,?,?,?,?,?)
-        """,(shift_id,name,fence.category,fence.lat,fence.lon,fence.radius,int(time.time()*1000))).lastrowid
-    return {"id":identifier}

@@ -1,3 +1,5 @@
+from typing import Literal
+from pydantic import BaseModel
 from datetime import datetime
 
 from fastapi import APIRouter, Depends, HTTPException, Response
@@ -43,7 +45,7 @@ def start_shift(shift_id: int, user=Depends(worker)):
         day = datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()
         if not shift["started_at"] and day != datetime.now(PERU).date():
             raise HTTPException(409, f"La jornada está programada para el {day:%d/%m/%Y} (hora del Perú).")
-    return start(shift_id, user)
+    return start(shift_id, user) | {"server_ms":int(datetime.now().timestamp()*1000)}
 
 
 @router.post("/tracking/{shift_id}/positions")
@@ -51,9 +53,13 @@ def positions(shift_id: int, body: PositionBatch, user=Depends(worker)):
     return record_batch(shift_id, body, user)
 
 
+class RouteStop(BaseModel):
+    reason: Literal["stopped","closed"] = "stopped"
+
+
 @router.post("/tracking/{shift_id}/stop")
-def stop_sharing(shift_id: int, user=Depends(worker)):
-    return stop(shift_id, user)
+def stop_sharing(shift_id: int, body: RouteStop, user=Depends(worker)):
+    return stop(shift_id,user,body.reason)
 
 
 @router.post("/tracking/{shift_id}/heartbeat")

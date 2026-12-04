@@ -459,7 +459,11 @@ function paintShifts() {
   const markup=totals + (isSupervisor() ? shiftSummary(visible) : "") + unplannedActivities() +
     shiftCards(visible, shiftTime, isSupervisor(), date, safe, badge, android);
   if (results.lastMarkup!==markup) {
+    const expanded=new Set([...results.querySelectorAll("details[open]")].map(node=>node.querySelector("form")?.dataset.shiftId).filter(Boolean));
     results.innerHTML=markup;
+    results.querySelectorAll("details").forEach(node=>{
+      if (expanded.has(node.querySelector("form")?.dataset.shiftId)) node.open=true;
+    });
     results.lastMarkup=markup;
   }
   syncSharing();
@@ -492,6 +496,9 @@ async function render() {
       ${workers.map(worker => `<option value="${worker.id}" ${String(worker.id) === shiftFilters.person ? "selected" : ""}>${safe(worker.name)}</option>`).join("")}</select></label>` : "";
     content.innerHTML = (isSupervisor() ? shiftPlan(workers, safe) : "") +
       `<div class="panel fields"><label>Fecha de jornada (hora del Perú)<input type="date" id="shift-day" value="${safe(shiftFilters.day)}"></label>${people}</div><div id="shift-results"></div>`;
+    if (android && !isSupervisor()) {
+      content.insertAdjacentHTML("beforeend",'<p><button type="button" class="secondary" data-test-route-sound>Probar aviso de llegada</button></p>');
+    }
     if (isSupervisor()) renderShiftChoices();
     paintShifts();
     return;
@@ -570,7 +577,7 @@ async function refreshVisible() {
       if (!shifts.isConnected || state.user!==user || busy || shifts.contains(document.activeElement?.closest("form"))) return;
       shiftActivities=rows;
       shiftRows=data.shifts;
-      // Keep the elapsed time fixed during polling to avoid re-rendering the open controls every tick.
+      shiftTime=data.server_time;
       paintShifts();
     } else {
       const [rows,items]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : []]);
@@ -753,6 +760,8 @@ byId("workspace").onclick = event => {
     run(render, button);
   } else if (button.dataset.sharePosition) {
     run(() => toggleSharing(Number(button.dataset.sharePosition), api), button);
+  } else if (button.hasAttribute("data-test-route-sound") && android) {
+    native("sound");
   } else if (button.dataset.startActivity) {
     run(async()=>{
       const shift=await api(`/api/shifts/from-activity/${Number(button.dataset.startActivity)}`,{});
@@ -862,6 +871,10 @@ content.onsubmit = event => {
   run(async () => {
     const path = activityPath(state.id);
     switch (form.dataset.form) {
+      case "shift-timing": {
+        await api(`/api/shifts/${form.dataset.shiftId}/timing`,{planned_start:fields.start+":00-05:00",hours:Number(fields.hours)});
+        break;
+      }
       case "shift-close": {
         const payload = new FormData();
         const reports = [...form.querySelectorAll("[data-close-activity]")].map(field => {

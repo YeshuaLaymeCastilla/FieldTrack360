@@ -40,6 +40,9 @@ public final class MainActivity extends Activity {
     private ValueCallback<Uri[]> upload;
     private Uri capturedPhoto;
     private boolean starting;
+    private boolean foreground;
+    private long nextRouteCheck;
+    private final android.os.Handler routeChecks=new android.os.Handler(android.os.Looper.getMainLooper());
     private boolean answeredChallenge;
 
     @Override public void onCreate(Bundle state) {
@@ -179,7 +182,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setGeolocationEnabled(false);
-        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.11");
+        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.13");
         String host=Uri.parse(SERVER).getHost();
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
@@ -189,6 +192,7 @@ public final class MainActivity extends Activity {
                     if (request.isForMainFrame() && "https".equals(current.getScheme()) && host.equals(current.getHost())) {
                         String action=uri.getHost();
                         if ("login".equals(action)) view.post(()->showLogin(true));
+                        else if ("sound".equals(action)) testAlert();
                         else if ("stop".equals(action)) stopService(new Intent(MainActivity.this,RouteService.class));
                         else if ("start".equals(action) || "resume".equals(action)) {
                             try { beginRoute(Integer.parseInt(uri.getLastPathSegment())); }
@@ -248,6 +252,7 @@ public final class MainActivity extends Activity {
             }
         });
         setScreen(page);
+        ensureActiveRoute();
         var manager=CookieManager.getInstance();
         manager.setCookie(SERVER,MARKER,marked->{
             if (!marked || web!=page) return;
@@ -260,8 +265,59 @@ public final class MainActivity extends Activity {
         });
     }
 
+    private void testAlert() {
+        if (Build.VERSION.SDK_INT>=33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) {
+            pendingPermission=this::testAllowedAlert;
+            requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS},1);
+        } else testAllowedAlert();
+    }
+
+    private void testAllowedAlert() {
+        RouteService.configureAlerts(this);
+        boolean played=RouteService.postAlert(this,"fieldtrack-test","Prueba de aviso de llegada",
+                "Es el mismo canal que usa FieldTrack al entrar o salir.",System.currentTimeMillis());
+        Toast.makeText(this,played ? "Notificación de prueba enviada" :
+                "Comprueba las notificaciones de FieldTrack, el volumen y No molestar.",Toast.LENGTH_LONG).show();
+    }
+
+    @Override protected void onResume() {
+        super.onResume();
+        foreground=true;
+        nextRouteCheck=0;
+        ensureActiveRoute();
+    }
+
+    @Override protected void onPause() {
+        foreground=false;
+        routeChecks.removeCallbacksAndMessages(null);
+        super.onPause();
+    }
+
+    private void ensureActiveRoute() {
+        if (!foreground || api==null || web==null) return;
+        long now=android.os.SystemClock.elapsedRealtime();
+        if (now<nextRouteCheck) return;
+        nextRouteCheck=now+10000;
+        routeChecks.postDelayed(this::ensureActiveRoute,10050);
+        if (starting || checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) return;
+        FieldTrackApi connection=api;
+        String user=account,secret=passwordInMemory;
+        new Thread(()->{
+            try {
+                var shifts=connection.requestWithRenewal("/api/mobile/shifts",null,user,secret).getJSONArray("shifts");
+                for (int i=0;i<shifts.length();i++) {
+                    JSONObject shift=shifts.getJSONObject(i);
+                    if (shift.isNull("started_at") || !shift.isNull("finished_at")) continue;
+                    int id=shift.getInt("id");
+                    runOnUiThread(()->{ if (foreground && api==connection && !RouteService.isTracking(id)) beginRoute(id); });
+                    break;
+                }
+            } catch (Exception ignored) { /* Retry while FieldTrack is visible. */ }
+        }).start();
+    }
+
     private void beginRoute(int shift) {
-        if (starting || shift<=0 || api==null) return;
+        if (starting || shift<=0 || api==null || RouteService.isTracking(shift)) return;
         Runnable launch=()->{
             if (checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION)!=PackageManager.PERMISSION_GRANTED) {
                 Toast.makeText(this,"Activa la ubicación precisa para comenzar la ruta.",Toast.LENGTH_LONG).show();
@@ -273,7 +329,7 @@ public final class MainActivity extends Activity {
             String secret=passwordInMemory;
             new Thread(()->{
                 try {
-                    connection.requestWithRenewal("/api/mobile/shifts/"+shift+"/start",new JSONObject(),user,secret);
+                    JSONObject route=connection.requestWithRenewal("/api/mobile/shifts/"+shift+"/start",new JSONObject(),user,secret);
                     runOnUiThread(()->{
                         Intent intent=new Intent(this,RouteService.class);
                         intent.putExtra("origin",connection.origin);
@@ -282,6 +338,7 @@ public final class MainActivity extends Activity {
                         intent.putExtra("username",user);
                         intent.putExtra("password",secret);
                         intent.putExtra("shift",shift);
+                        intent.putExtra("server_ms",route.optLong("server_ms",System.currentTimeMillis()));
                         startForegroundService(intent);
                         starting=false;
                         if (web!=null) web.evaluateJavascript("window.dispatchEvent(new Event('fieldtrack-route-started'))",null);

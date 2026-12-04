@@ -23,6 +23,11 @@ class Plan(BaseModel):
     activity_ids: list[int] = Field(min_length=1, max_length=100)
 
 
+class Timing(BaseModel):
+    planned_start: AwareDatetime
+    hours: float = Field(ge=0.5,le=24)
+
+
 class ExceptionReport(BaseModel):
     activity_id: int
     category: Literal["Cliente ausente", "Accidente", "Falla de vehículo", "Demora operativa", "Otro"]
@@ -118,6 +123,25 @@ def schedule(body: Plan, user=Depends(supervisor)):
     return {"id": shift_id}
 
 
+@router.post("/shifts/{shift_id}/timing")
+def change_timing(shift_id: int,body: Timing,user=Depends(supervisor)):
+    start_at=utc(body.planned_start)
+    end_at=utc(body.planned_start+timedelta(hours=body.hours))
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        shift=db.execute("SELECT * FROM work_shifts WHERE id=?",(shift_id,)).fetchone()
+        if not shift:
+            raise HTTPException(404,"Jornada no disponible.")
+        if shift["finished_at"]:
+            raise HTTPException(409,"La jornada ya está cerrada.")
+        if db.execute("""
+            SELECT 1 FROM work_shifts WHERE worker_id=? AND id<>? AND planned_start<? AND planned_end>?
+        """,(shift["worker_id"],shift_id,end_at,start_at)).fetchone():
+            raise HTTPException(409,"El horario se cruza con otra jornada.")
+        db.execute("UPDATE work_shifts SET planned_start=?,planned_end=? WHERE id=?",(start_at,end_at,shift_id))
+    return {"ok":True}
+
+
 def worker_shift(db, shift_id, user):
     if user["role"] != "worker":
         raise HTTPException(403, "El trabajador registra su salida y cierre.")
@@ -175,18 +199,6 @@ def prepare_for_activity(activity_id: int, user=Depends(current_user)):
         return {"id":shift_id}
 
 
-def add_destination_fences(db, shift_id, created_at):
-    db.execute("""
-        INSERT INTO shift_geofences(shift_id,name,category,lat,lon,radius,created_at_ms)
-        SELECT DISTINCT link.shift_id,substr(trim(a.destination),1,100),'Otro',a.lat,a.lon,a.radius,?
-        FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
-        WHERE link.shift_id=? AND NOT EXISTS (
-            SELECT 1 FROM shift_geofences f WHERE f.shift_id=link.shift_id
-            AND f.lat=a.lat AND f.lon=a.lon AND f.radius=a.radius
-        )
-    """,(created_at,shift_id))
-
-
 @router.post("/shifts/{shift_id}/start")
 def start(shift_id: int, user=Depends(current_user)):
     with connect() as db:
@@ -196,7 +208,6 @@ def start(shift_id: int, user=Depends(current_user)):
             raise HTTPException(409,"La jornada ya está cerrada.")
         moment=datetime.now(timezone.utc)
         if shift["started_at"]:
-            add_destination_fences(db,shift_id,int(moment.timestamp()*1000))
             return {"at": shift["started_at"]}
         if db.execute("""
             SELECT 1 FROM work_shifts WHERE worker_id=? AND started_at IS NOT NULL AND finished_at IS NULL
@@ -204,7 +215,6 @@ def start(shift_id: int, user=Depends(current_user)):
             raise HTTPException(409, "Cierra la jornada activa antes de iniciar otra.")
         now=utc(moment)
         db.execute("UPDATE work_shifts SET started_at=? WHERE id=?", (now, shift_id))
-        add_destination_fences(db,shift_id,int(moment.timestamp()*1000))
     return {"at": now}
 
 

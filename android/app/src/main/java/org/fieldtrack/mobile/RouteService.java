@@ -25,7 +25,15 @@ import org.json.JSONObject;
 
 public final class RouteService extends Service implements LocationListener {
     private static final String CHANNEL = "fieldtrack_route";
-    private static final String VISITS = "fieldtrack_visit_bell_v2";
+    private static final String VISITS = "fieldtrack_zones_audible_v3";
+    private static volatile int activeShift;
+    private String stopReason="stopped";
+    private long serverClock;
+    private long elapsedClock;
+    private volatile long networkLostAt;
+    private static final int EVENT_NOTICE=38;
+
+    static boolean isTracking(int shift) { return shift>0 && activeShift==shift; }
     private static final String STOP = "org.fieldtrack.mobile.STOP";
     private static final int NOTIFICATION = 12;
     private final ScheduledExecutorService network = Executors.newSingleThreadScheduledExecutor();
@@ -54,14 +62,12 @@ public final class RouteService extends Service implements LocationListener {
         NotificationManager notifications = getSystemService(NotificationManager.class);
         notifications.createNotificationChannel(new NotificationChannel(CHANNEL, "Seguimiento GPS",
                 NotificationManager.IMPORTANCE_LOW));
-        NotificationChannel visits = new NotificationChannel(VISITS, "Avisos de entrada y salida",
-                NotificationManager.IMPORTANCE_HIGH);
-        visits.setSound(android.net.Uri.parse("android.resource://"+getPackageName()+"/raw/route_chime"),
-                new android.media.AudioAttributes.Builder()
-                        .setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION).build());
-        notifications.createNotificationChannel(visits);
+        configureAlerts(this);
         startForeground(NOTIFICATION, notification("Esperando una lectura GPS."));
         shiftId = intent.getIntExtra("shift",0);
+        serverClock=intent.getLongExtra("server_ms",System.currentTimeMillis());
+        elapsedClock=android.os.SystemClock.elapsedRealtime();
+        activeShift=shiftId;
         username = intent.getStringExtra("username");
         password = intent.getStringExtra("password");
         intent.removeExtra("password");
@@ -100,7 +106,8 @@ public final class RouteService extends Service implements LocationListener {
     @Override public void onStatusChanged(String provider, int state, android.os.Bundle extras) {}
 
     @Override public void onLocationChanged(Location location) {
-        long captured = location.getTime();
+        long monotonic=location.getElapsedRealtimeNanos()/1000000L;
+        long captured=serverClock + monotonic-elapsedClock;
         if (ended.get() || !location.hasAccuracy() || captured - lastFix < 950) return;
         if (LocationManager.NETWORK_PROVIDER.equals(location.getProvider()) &&
                 captured - lastGpsFix < 15000) return;
@@ -142,15 +149,18 @@ public final class RouteService extends Service implements LocationListener {
                 long now=android.os.SystemClock.elapsedRealtime();
                 if (now-lastPing<5000) return;
                 lastPing=now;
-                boolean fresh=System.currentTimeMillis()-lastFix<15000;
+                boolean fresh=serverNow()-lastFix<15000;
                 String state=fresh ? (lastMocked ? "mocked" : "online") : "no_gps";
-                api.requestWithRenewal("/api/mobile/tracking/"+shiftId+"/heartbeat",
-                        new JSONObject().put("state",state),username,password);
+                JSONObject reply=api.requestWithRenewal("/api/mobile/tracking/"+shiftId+"/heartbeat",
+                        new JSONObject().put("state",state).put("incidents",pendingIncidents()),username,password);
+                clearIncidents();
+                notifyTransitions(reply.optJSONArray("transitions"));
                 if (!fresh) update("Conectado · esperando una lectura GPS reciente.");
                 return;
             }
             JSONObject response = api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/positions",
-                    new JSONObject().put("points",new JSONArray(batch)),username,password);
+                    new JSONObject().put("points",new JSONArray(batch)).put("incidents",pendingIncidents()),username,password);
+            clearIncidents();
             notifyTransitions(response.optJSONArray("transitions"));
             long sentThrough = batch.get(batch.size() - 1).getLong("captured_at_ms");
             synchronized (queue) {
@@ -164,8 +174,37 @@ public final class RouteService extends Service implements LocationListener {
             if (failure.status == 401 || failure.status == 404 || failure.status == 409) stopSelf();
             else if (!ended.get()) update("Error de conexión. Reintentando.");
         } catch (Exception error) {
-            if (!ended.get()) update("Sin conexión. Guardando lecturas temporalmente.");
+            if (!ended.get()) {
+                var connectivity=getSystemService(android.net.ConnectivityManager.class);
+                var net=connectivity.getActiveNetwork();
+                var caps=net==null ? null : connectivity.getNetworkCapabilities(net);
+                if (networkLostAt==0 && (caps==null || !caps.hasCapability(android.net.NetworkCapabilities.NET_CAPABILITY_VALIDATED))) {
+                    networkLostAt=serverNow()/1000;
+                    eventPrefs().edit().putLong("network_"+shiftId,networkLostAt).apply();
+                }
+                update("Sin conexión. Guardando lecturas temporalmente.");
+            }
         }
+    }
+
+    private long serverNow() {
+        return serverClock+android.os.SystemClock.elapsedRealtime()-elapsedClock;
+    }
+
+    private android.content.SharedPreferences eventPrefs() { return getSharedPreferences("route-events",MODE_PRIVATE); }
+
+    private JSONArray pendingIncidents() throws org.json.JSONException {
+        JSONArray events=new JSONArray();
+        long network=eventPrefs().getLong("network_"+shiftId,0);
+        long closed=eventPrefs().getLong("closed_"+shiftId,0);
+        if (network>0) events.put(new JSONObject().put("kind","network_lost").put("at",network));
+        if (closed>0) events.put(new JSONObject().put("kind","closed").put("at",closed));
+        return events;
+    }
+
+    private void clearIncidents() {
+        eventPrefs().edit().remove("network_"+shiftId).remove("closed_"+shiftId).apply();
+        networkLostAt=0;
     }
 
     private void notifyTransitions(JSONArray transitions) {
@@ -174,11 +213,11 @@ public final class RouteService extends Service implements LocationListener {
                 != PackageManager.PERMISSION_GRANTED) return;
         var seen = getSharedPreferences("geofence-alerts", MODE_PRIVATE);
         var changes = seen.edit();
-        long cutoff = System.currentTimeMillis() - 86400000L;
+        long cutoff = serverNow() - 86400000L;
         for (var entry : seen.getAll().entrySet()) {
             if (entry.getValue() instanceof Long && (Long) entry.getValue() < cutoff) changes.remove(entry.getKey());
         }
-        var notifier = getSystemService(NotificationManager.class);
+
         var formatter = new java.text.SimpleDateFormat("dd/MM/yyyy HH:mm:ss", new java.util.Locale("es","PE"));
         formatter.setTimeZone(java.util.TimeZone.getTimeZone("America/Lima"));
         for (int i=0;i<transitions.length();i++) {
@@ -189,13 +228,36 @@ public final class RouteService extends Service implements LocationListener {
             if (id.isEmpty() || when < cutoff || seen.contains(id)) continue;
             String title="entry".equals(event.optString("kind")) ? "Llegada registrada" : "Salida registrada";
             String description=event.optString("name") + " · " + formatter.format(new java.util.Date(when));
-            notifier.notify(id, 38, new Notification.Builder(this,VISITS)
-                    .setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle(title)
-                    .setContentText(description).setStyle(new Notification.BigTextStyle().bigText(description))
-                    .setWhen(when).setAutoCancel(true).build());
+            postAlert(this,id,title,description,when);
             changes.putLong(id,when);
         }
         changes.apply();
+    }
+
+    static void configureAlerts(android.content.Context context) {
+        var notifications=context.getSystemService(NotificationManager.class);
+        var channel=new NotificationChannel(VISITS,"Entradas y salidas de FieldTrack",NotificationManager.IMPORTANCE_HIGH);
+        var audio=new android.media.AudioAttributes.Builder().setUsage(android.media.AudioAttributes.USAGE_NOTIFICATION)
+                .setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build();
+        channel.setSound(android.net.Uri.parse("android.resource://"+context.getPackageName()+"/"+R.raw.route_chime),audio);
+        channel.enableVibration(true);
+        channel.setVibrationPattern(new long[]{0,150,90,110});
+        notifications.createNotificationChannel(channel);
+    }
+
+    static boolean postAlert(android.content.Context context,String tag,String title,String text,long when) {
+        configureAlerts(context);
+        var notifications=context.getSystemService(NotificationManager.class);
+        var channel=notifications.getNotificationChannel(VISITS);
+        if (!notifications.areNotificationsEnabled() || channel.getImportance()==NotificationManager.IMPORTANCE_NONE) return false;
+        notifications.notify(tag,EVENT_NOTICE,new Notification.Builder(context,VISITS)
+                .setSmallIcon(android.R.drawable.ic_menu_mylocation).setContentTitle(title).setContentText(text)
+                .setStyle(new Notification.BigTextStyle().bigText(text)).setWhen(when).setAutoCancel(true).build());
+        var audio=context.getSystemService(android.media.AudioManager.class);
+        return channel.getImportance()>=NotificationManager.IMPORTANCE_DEFAULT && channel.getSound()!=null
+                && audio.getRingerMode()==android.media.AudioManager.RINGER_MODE_NORMAL
+                && audio.getStreamVolume(android.media.AudioManager.STREAM_NOTIFICATION)>0
+                && notifications.getCurrentInterruptionFilter()==NotificationManager.INTERRUPTION_FILTER_ALL;
     }
 
     private void update(String text) {
@@ -214,17 +276,23 @@ public final class RouteService extends Service implements LocationListener {
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
+        stopReason="closed";
         stopSelf();
         super.onTaskRemoved(rootIntent);
     }
 
     @Override public void onDestroy() {
         ended.set(true);
+        activeShift=0;
         if (locationManager != null) locationManager.removeUpdates(this);
         synchronized (queue) { queue.clear(); }
         if (api != null) network.execute(() -> {
-            try { api.requestWithRenewal("/api/mobile/tracking/" + shiftId + "/stop",new JSONObject(),username,password); }
-            catch (Exception ignored) { /* The supervisor view marks the fix as stale. */ }
+            try {
+                api.requestWithRenewal("/api/mobile/tracking/"+shiftId+"/stop",
+                        new JSONObject().put("reason",stopReason),username,password);
+            } catch (Exception ignored) {
+                if ("closed".equals(stopReason)) eventPrefs().edit().putLong("closed_"+shiftId,serverNow()/1000).apply();
+            }
         });
         network.shutdown();
         stopForeground(STOP_FOREGROUND_REMOVE);

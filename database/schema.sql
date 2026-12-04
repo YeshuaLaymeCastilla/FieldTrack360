@@ -173,3 +173,10 @@ CREATE TABLE IF NOT EXISTS route_signals (
     warning TEXT,
     warning_at INTEGER
 );
+
+CREATE TABLE IF NOT EXISTS route_incidents (
+    shift_id INTEGER NOT NULL REFERENCES work_shifts(id) ON DELETE CASCADE,
+    at INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY(shift_id,at,kind)
+);

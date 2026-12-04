@@ -454,7 +454,7 @@ export async function openViewer(content, api, safe) {
         const address = street ? "Cerca de " + street : !p ? "" :
           canIdentify ? "Calle no disponible en el mapa local" : "Señal imprecisa · calle por confirmar";
         const recent = route.health==="live";
-        const status = {live:"Ubicación en vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",
+        const status = {live:"Ubicación en vivo",offline:"Sin conexión o app cerrada",stopped:"Ubicación detenida",closed:"App cerrada",
           no_gps:"Conectado · sin lectura GPS reciente",mocked:"Ubicación simulada detectada"}[route.health] || "Sin compartir";
         const action = `<button type="button" class="secondary" data-locate="${route.worker_id}">Ver mapa</button>`;
         return `<li><div class="split"><div><strong>${safe(route.name)}</strong>
