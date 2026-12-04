@@ -70,6 +70,40 @@ def day_limits(day):
     return int(start.timestamp()*1000),int((start+timedelta(days=1)).timestamp()*1000)
 
 
+@router.get("/days")
+def history_days(user=Depends(supervisor)):
+    with connect() as db:
+        cutoff=int(time.time()*1000)-RETENTION_MS
+        return [dict(row) for row in db.execute("""
+            WITH captures AS (
+                SELECT shift_id,captured_at_ms FROM gps_history WHERE captured_at_ms>=?
+                UNION ALL SELECT shift_id,COALESCE(captured_at_ms,received_at*1000)
+                FROM shift_location_points WHERE COALESCE(captured_at_ms,received_at*1000)>=?
+            )
+            SELECT date(captured_at_ms/1000,'unixepoch','-5 hours') AS day,
+                   COUNT(DISTINCT shift_id) AS shifts FROM captures GROUP BY day ORDER BY day DESC
+        """,(cutoff,cutoff))]
+
+
+@router.get("/places")
+def saved_places(user=Depends(supervisor)):
+    with connect() as db:
+        return [dict(row) for row in db.execute("SELECT * FROM saved_places ORDER BY name COLLATE NOCASE,id")]
+
+
+@router.post("/places", status_code=201)
+def save_place(body:Geofence,user=Depends(supervisor)):
+    name=body.name.strip()
+    if not name:
+        raise HTTPException(422,"Ponle un nombre al lugar.")
+    with connect() as db:
+        db.execute("""
+            INSERT INTO saved_places(name,category,lat,lon,radius) VALUES (?,?,?,?,?)
+            ON CONFLICT(name,lat,lon) DO UPDATE SET category=excluded.category,radius=excluded.radius
+        """,(name,body.category,body.lat,body.lon,body.radius))
+    return {"ok":True}
+
+
 @router.get("")
 def routes(day: date, response: Response, user=Depends(supervisor)):
     response.headers["Cache-Control"]="no-store"
@@ -77,12 +111,16 @@ def routes(day: date, response: Response, user=Depends(supervisor)):
     lower=max(since,int(time.time()*1000)-RETENTION_MS)
     with connect() as db:
         return [dict(row) for row in db.execute("""
-            SELECT s.id,s.title,u.name,s.finished_at
-            FROM work_shifts s JOIN users u ON u.id=s.worker_id
-            WHERE EXISTS (SELECT 1 FROM gps_history h WHERE h.shift_id=s.id AND h.captured_at_ms>=? AND h.captured_at_ms<?)
-                OR (s.finished_at IS NULL AND substr(datetime(s.planned_start,'-5 hours'),1,10)=?)
-            ORDER BY s.planned_start DESC,u.name
-        """,(lower,until,day.isoformat()))]
+            WITH captured AS (
+                SELECT shift_id FROM gps_history WHERE captured_at_ms>=? AND captured_at_ms<?
+                UNION SELECT shift_id FROM shift_location_points
+                    WHERE COALESCE(captured_at_ms,received_at*1000)>=? AND COALESCE(captured_at_ms,received_at*1000)<?
+            )
+            SELECT s.id,s.title,u.name,s.finished_at,(c.shift_id IS NOT NULL) AS has_history
+            FROM work_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN captured c ON c.shift_id=s.id
+            WHERE c.shift_id IS NOT NULL OR (s.finished_at IS NULL AND substr(datetime(s.planned_start,'-5 hours'),1,10)=?)
+            ORDER BY has_history DESC,s.planned_start DESC,u.name
+        """,(lower,until,lower,until,day.isoformat()))]
 
 
 @router.get("/{shift_id}")
@@ -99,8 +137,15 @@ def route(shift_id: int, day: date, response: Response, user=Depends(supervisor)
         # Include a short window before midnight to detect a visit spanning the day boundary.
         readings=[dict(row) for row in db.execute("""
             SELECT captured_at_ms,lat,lon,accuracy,speed_mps,battery_pct
-            FROM gps_history WHERE shift_id=? AND captured_at_ms>=? AND captured_at_ms<? ORDER BY captured_at_ms
-        """,(shift_id,max(since-3600000,cutoff),until))]
+            FROM gps_history WHERE shift_id=? AND captured_at_ms>=? AND captured_at_ms<?
+            UNION ALL
+            SELECT COALESCE(p.captured_at_ms,p.received_at*1000),p.lat,p.lon,p.accuracy,NULL,NULL
+            FROM shift_location_points p WHERE p.shift_id=?
+              AND COALESCE(p.captured_at_ms,p.received_at*1000)>=? AND COALESCE(p.captured_at_ms,p.received_at*1000)<?
+              AND NOT EXISTS (SELECT 1 FROM gps_history h WHERE h.shift_id=p.shift_id
+                    AND h.captured_at_ms=COALESCE(p.captured_at_ms,p.received_at*1000))
+            ORDER BY captured_at_ms
+        """,(shift_id,max(since-3600000,cutoff),until,shift_id,max(since-3600000,cutoff),until))]
         fences=[dict(row) for row in db.execute("SELECT * FROM shift_geofences WHERE shift_id=? ORDER BY id",(shift_id,))]
     for fence in fences:
         fence["visits"]=[v for v in visit_events(fence,readings)

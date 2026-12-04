@@ -6,6 +6,11 @@ const content = byId("content");
 const auditFilters = { worker: "", period: "all", status: "", incident: "", search: "", from: "", to: "" };
 const state = { user: null, tab: "FieldTrack", id: null, ...auditFilters };
 let auditRows = [];
+let fieldRows = [];
+let fieldWorkers = [];
+let savedPlaces = [];
+const fieldFilters = {worker:"",day:"",search:"",page:0};
+const localDue = new Intl.DateTimeFormat("sv-SE",{timeZone:"America/Lima",dateStyle:"short",timeStyle:"short"});
 let shiftRows = [];
 let shiftActivities = [];
 let shiftTime;
@@ -13,7 +18,7 @@ const shiftFilters = { day: "", person: "" };
 let detailBack = null;
 let refreshActive = false;
 const headings = { Seguimiento: "Seguimiento GPS", Jornadas: "Jornadas de reparto", FieldTrack: "Actividades", ServiceProof: "Evidencias de campo", AuditTrack: "Supervisión y productividad" };
-const statuses = { pending: "Pendiente", valid: "Completada", observed: "Observada", rejected: "Rechazada" };
+const statuses = { submitted:"Entregada", pending: "Pendiente", valid: "Completada", observed: "Observada", rejected: "Rechazada" };
 const safe = value => String(value ?? "").replace(/[&<>"']/g, char =>
   ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" })[char]);
 const lima = { timeZone: "America/Lima" };
@@ -74,6 +79,10 @@ function showLogin() {
   byId("access").reset();
   shiftRows = [];
   shiftActivities = [];
+  Object.assign(fieldFilters,{worker:"",day:"",search:"",page:0});
+  fieldRows = [];
+  fieldWorkers = [];
+  savedPlaces = [];
   Object.assign(shiftFilters, { day: "", person: "" });
   detailBack = null;
   content.replaceChildren();
@@ -82,6 +91,7 @@ function showLogin() {
 const isSupervisor = () => state.user.role === "supervisor";
 async function enter(user) {
   state.user = user;
+  if (!fieldFilters.day) fieldFilters.day=calendar.format(new Date());
   byId("person").textContent = user.name + (isSupervisor() ? " · Supervisión" : " · Campo");
   byId("identity").hidden = byId("workspace").hidden = false;
   byId("login").hidden = true;
@@ -108,74 +118,146 @@ function workerOptions(workers) {
   return workers.map(w => `<option value="${w.id}" ${String(w.id) === state.worker ? "selected" : ""}>${safe(w.name)}</option>`).join("");
 }
 
-function assignForm(workers) {
-  return `<details class="panel"><summary>Nueva asignación</summary><form data-form="assign">
+function assignForm(workers, activity=null) {
+  const selected = activity?.worker_id;
+  return `<details class="panel" ${activity ? "open" : ""}><summary>${activity ? "Editar asignación" : "Nueva asignación"}</summary><form data-form="${activity ? "edit" : "assign"}">
     <div class="fields">
-      <label>Actividad<input name="title" maxlength="120" required></label>
-      <label>Destino<input name="destination" maxlength="160" required></label>
-      <label>Trabajador<select name="worker_id">${workerOptions(workers)}</select></label>
-      <label>Fecha límite (hora del Perú)<input name="due" type="datetime-local" required></label>
-      <label>Latitud<input name="lat" type="number" step="any" min="-90" max="90" required></label>
-      <label>Longitud<input name="lon" type="number" step="any" min="-180" max="180" required></label>
-      <label>Radio (m)<input name="radius" type="number" min="10" max="10000" value="150" required></label>
+      <label>Actividad<input name="title" maxlength="120" value="${safe(activity?.title)}" required></label>
+      <label>Destino<input name="destination" maxlength="160" value="${safe(activity?.destination)}" required></label>
+      <label>Trabajador<select name="worker_id">${workers.map(w=>`<option value="${w.id}" ${w.id===selected?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>
+      <label>Fecha límite (hora del Perú)<input type="datetime-local" name="due" value="${activity ? localDue.format(new Date(activity.due_utc)).replace(" ","T") : ""}" required></label>
+      <label>Latitud<input name="lat" type="number" step="any" min="-90" max="90" value="${activity?.lat ?? ""}" required></label>
+      <label>Longitud<input name="lon" type="number" step="any" min="-180" max="180" value="${activity?.lon ?? ""}" required></label>
+      <label>Radio (m)<input name="radius" type="number" min="10" max="10000" value="${activity?.radius ?? 150}" required></label>
+      <label>Lugar guardado<select data-assignment-place><option value="">Elegir lugar</option>${savedPlaces.map(place=>
+        `<option value="${place.id}">${safe(place.name)}</option>`).join("")}</select></label>
     </div>
-  <div class="actions"><button type="button" class="secondary" data-map>Elegir punto en el mapa</button>
-  <button type="button" class="secondary" data-copy-coordinates hidden>Copiar latitud y longitud</button></div>
-  <div id="assignment-map" class="assignment-map" aria-label="Mapa para elegir el destino" hidden></div>
-  <small id="map-status" role="status" hidden></small>
-  <button>Asignar actividad</button></form></details>`;
+    <div class="actions"><button type="button" class="secondary" data-map>Elegir punto en el mapa</button>
+    <button type="button" class="secondary" data-copy-coordinates hidden>Copiar coordenadas</button></div>
+    <div id="assignment-map" class="assignment-map" aria-label="Mapa para elegir el destino" hidden></div>
+    <small id="map-status" role="status" hidden></small>
+    <button>${activity ? "Guardar cambios" : "Asignar actividad"}</button></form></details>`;
 }
 
-function proofForm(a) {
-  return `<form data-form="proof">
-    <p class="muted">Conservamos el archivo original. Si la cámara no incluye fecha o GPS, la evidencia pasa a revisión.</p><label>Fotografía (JPEG, PNG o WebP)<input name="photo" type="file" capture="environment" accept="image/jpeg,image/png,image/webp" required></label>
-    <div class="actions"><button type="button" class="secondary" data-gps>Usar mi ubicación</button>
-    <button type="button" class="secondary" data-gps="demo" data-lat="${a.lat}" data-lon="${a.lon}">Simular GPS del destino</button></div>
-    <small id="gps-status">Permite el GPS del navegador o usa el destino simulado para la demo.</small>
-    <div class="fields">
-      <label>Latitud<input name="lat" type="number" step="any" min="-90" max="90" required></label>
-      <label>Longitud<input name="lon" type="number" step="any" min="-180" max="180" required></label>
-    </div>
-    <label>Observación<textarea name="note" maxlength="600"></textarea></label>
-    <button>Registrar evidencia</button>
-    </form>`;
+function photoInput(required) {
+  return `<label class="camera-action"><span>📷 Tomar foto${required ? "" : " (opcional)"}</span>
+    <input type="file" name="photo" capture="environment" accept="image/jpeg,image/png,image/webp" ${required ? "required" : ""}>
+    <small data-camera-file>Se abrirá la cámara del teléfono cuando esté disponible.</small></label>`;
+}
+function proofForm() {
+  return `<form data-form="proof">${photoInput(true)}
+    <label>Observación (opcional)<textarea name="note" maxlength="600" rows="3"></textarea></label>
+    <button>Enviar entrega</button></form>`;
 }
 
-function photoCard(photo) {
-  const review = photo.status === "observed" && isSupervisor() ? `
-    <form data-form="review" data-id="${photo.id}">
-      <label>Motivo de la decisión<textarea name="text" maxlength="600" required></textarea></label>
-      <div class="actions"><button name="decision" value="valid">Aprobar</button>
-      <button name="decision" value="rejected" class="secondary">Rechazar</button></div>
-    </form>` : "";
-  const incident = photo.has_incident ? (photo.closed_at ? "Incidencia cerrada. " + safe(photo.resolution) : "Incidencia abierta.") : "";
-  return `<article class="evidence">${badge(photo.status)} <small>${date(photo.created_at)} (registro del servidor)</small>
-    <img src="/api/evidence/${photo.id}/photo" alt="Fotografía de la actividad">
-    ${photo.has_original ? `<p><a href="/api/evidence/${photo.id}/original">Descargar original con metadatos</a></p>` : ""}
-
-    <p>GPS ${photo.lat}, ${photo.lon} · Distancia al destino <strong>${photo.distance} m</strong></p>
-    <p>Fecha EXIF ${safe(photo.exif.captured_at || "sin dato")} · Cámara ${safe(photo.exif.camera || "sin dato")} · GPS EXIF ${photo.exif.embedded_gps ? "presente" : "sin dato"}</p>
-    <p>${safe(photo.note)} ${safe(photo.flags.join(" "))}</p><p>${incident}</p>${review}</article>`;
+function notesMarkup(notes, supervisorView) {
+  return notes.map(note => `<div class="receipt-note"><small>${date(note.created_at)}</small>
+    ${note.note ? "<p>"+safe(note.note)+"</p>" : supervisorView ? "" : '<p>Foto adicional recibida.</p>'}
+    ${supervisorView && note.has_photo ? `<img src="/api/evidence-notes/${note.id}/photo" alt="Foto adicional de la entrega">` : ""}</div>`).join("");
 }
 
-function historyItems(events) {
-  return events.map(event =>
-    `<li><strong>${safe(event.name)}</strong> <small>${date(event.created_at)}</small><br>${safe(event.detail)}</li>`
-  ).join("") || "<li>Sin registros.</li>";
+function receipt(data) {
+  if (!data.evidence.length) return proofForm();
+  const proof=data.evidence[0];
+  return `<div class="receipt"><strong>Entrega recibida</strong><p>${date(proof.created_at)} · Hora del Perú</p>
+    ${proof.note ? "<p>"+safe(proof.note)+"</p>" : ""}${notesMarkup(proof.notes,false)}</div>
+    <details><summary>Observaciones</summary><form data-form="evidence-note">${photoInput(false)}
+    <label>Comentario (opcional)<textarea name="note" maxlength="600" rows="3"></textarea></label>
+    <button>Agregar observación</button></form></details>`;
+}
+
+const decisions = {valid:"Aceptado",observed:"Observado",rejected:"Rechazado"};
+const plainFlags = {
+  "Ubicación fuera del radio asignado.":"La foto se registró fuera de la zona asignada.",
+  "La foto no incluye fecha EXIF.":"La foto no trae la fecha y hora en que se tomó.",
+  "La foto no incluye ubicación EXIF verificable.":"La foto no trae una ubicación que podamos comprobar.",
+  "La ubicación EXIF no coincide con el GPS enviado.":"La ubicación de la foto no coincide con la del teléfono."
+};
+const quickReasons = {
+  valid:"Entrega aprobada. La evidencia cumple con la revisión.",
+  mismatch:"La ubicación de la foto no coincide con la del teléfono.",
+  outside:"La foto se tomó fuera de la zona asignada."
+};
+
+function photoCard(photo, index) {
+  return `<details class="evidence proof-review" data-proof-card="${photo.id}">
+    <summary><span class="badge ${photo.status}">${decisions[photo.status]}</span> <small>${date(photo.created_at)}</small></summary>
+    <img src="/api/evidence/${photo.id}/photo" alt="Fotografía de la actividad" loading="lazy">
+    ${photo.has_original ? `<p><a href="/api/evidence/${photo.id}/original">Descargar foto original</a></p>` : ""}
+    ${photo.note ? "<p>"+safe(photo.note)+"</p>" : ""}
+    ${photo.flags.length ? "<ul>"+photo.flags.map(flag=>"<li>"+safe(plainFlags[flag] ?? flag)+"</li>").join("")+"</ul>" : '<p class="muted">Sin observaciones automáticas.</p>'}
+    ${photo.distance == null ? "" : `<p>La ubicación disponible está a <strong>${photo.distance} m</strong> del destino.</p>`}
+    ${photo.resolution ? "<p>Decisión del supervisor: "+safe(photo.resolution)+"</p>" : ""}
+    ${notesMarkup(photo.notes,true)}
+    ${index===0 ? `<div class="actions quick-review">
+      <button type="button" data-review-id="${photo.id}" data-reason="valid">Aprobar</button>
+      <button type="button" class="secondary" data-review-id="${photo.id}" data-reason="mismatch">La ubicación no coincide</button>
+      <button type="button" class="secondary" data-review-id="${photo.id}" data-reason="outside">Foto fuera de zona</button></div>
+      <details><summary>Otro motivo</summary><form data-form="review" data-id="${photo.id}">
+      <label>Decisión<select name="decision"><option value="observed">Observado</option><option value="rejected">Rechazado</option><option value="valid">Aceptado</option></select></label>
+      <label>Motivo<textarea name="text" maxlength="600" required></textarea></label><button>Guardar decisión</button>
+      </form></details>` : ""}</details>`;
+}
+
+function supervisorProof(data) {
+  return data.evidence.map(photoCard).join("") || '<p class="muted">Aún no se ha registrado la entrega.</p>';
 }
 
 async function details(a) {
   const data = await api(activityPath(a.id));
-  const upload = !isSupervisor() && ["pending", "rejected"].includes(a.status);
-  const map = `https://www.openstreetmap.org/?mlat=${a.lat}&mlon=${a.lon}#map=17/${a.lat}/${a.lon}`;
-  return `<section class="panel"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
-    <p>Destino: ${safe(a.destination)} · Responsable: ${safe(a.worker)}</p><p>Fecha límite: ${date(a.due_utc)} (hora del Perú)</p>
-    <p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · Radio ${a.radius} m</p>${badge(a.status)}</section>
-    <section class="panel"><h2>Evidencias de la actividad</h2>${upload ? proofForm(a) : ""}
-    ${data.evidence.map(photoCard).join("") || '<p class="muted">Sin fotografías registradas.</p>'}</section>
-    <section class="panel"><h2>Historial y mensajes</h2><p class="muted" id="message-sync">Actualización automática cada 3 segundos.</p>
-    <ul id="timeline" aria-live="polite">${historyItems(data.events)}</ul>
-    <form data-form="message"><label>Mensaje<textarea name="text" maxlength="600" required></textarea></label><button>Enviar mensaje</button></form></section>`;
+  const oversight=isSupervisor();
+  if (oversight && !data.evidence.length) {
+    [fieldWorkers,savedPlaces]=await Promise.all([api("/api/workers"),api("/api/route-history/places")]);
+  }
+  const map=`https://www.openstreetmap.org/?mlat=${a.lat}&mlon=${a.lon}#map=17/${a.lat}/${a.lon}`;
+  return `<section class="panel activity-detail"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
+    <p><strong>Destino</strong> ${safe(a.destination)}</p><p><strong>Responsable</strong> ${safe(a.worker)}</p>
+    <p><strong>Fecha límite</strong> ${date(a.due_utc)} (hora del Perú)</p>
+    ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · ${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</p>`:""}
+    </section>
+    ${oversight && !data.evidence.length ? assignForm(fieldWorkers,a) : ""}
+    <section class="panel"><h2>${oversight?"Revisión de evidencia":"Tu entrega"}</h2>
+      ${oversight?'<small id="proof-sync">Actualización automática</small>':""}
+      <div id="activity-proof">${oversight?supervisorProof(data):receipt(data)}</div></section>`;
+}
+
+function fieldControls(workers) {
+  return `<section class="panel fields field-filters">
+    <label>Buscar<input id="field-search" type="search" placeholder="Actividad, destino o persona" value="${safe(fieldFilters.search)}"></label>
+    ${isSupervisor()?`<label>Persona<select id="field-worker"><option value="">Todas las personas</option>
+      ${workers.map(w=>`<option value="${w.id}" ${String(w.id)===fieldFilters.worker?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>`:""}
+    <label>Fecha límite<input id="field-day" type="date" value="${safe(fieldFilters.day)}"></label></section>`;
+}
+
+function paintField() {
+  const search=fieldFilters.search.trim().toLocaleLowerCase("es");
+  const rows=fieldRows.filter(a=>(!fieldFilters.worker || String(a.worker_id)===fieldFilters.worker)
+    && (!fieldFilters.day || calendar.format(new Date(a.due_utc))===fieldFilters.day)
+    && (!search || `${a.title} ${a.destination} ${a.worker}`.toLocaleLowerCase("es").includes(search)));
+  const done=rows.filter(a=>["valid","submitted"].includes(a.status)).length;
+  const percent=rows.length ? Math.round(100*done/rows.length)+"%" : "—";
+  const maxPage=Math.max(0,Math.ceil(rows.length/12)-1);
+  fieldFilters.page=Math.min(fieldFilters.page,maxPage);
+  const offset=fieldFilters.page*12;
+  const page=rows.slice(offset,offset+12);
+  const paging=rows.length>12 ? `<div class="actions field-paging"><button class="secondary" data-field-page="-1" ${offset===0?"disabled":""}>Anterior</button>
+    <small>Actividades ${offset+1}–${offset+page.length} de ${rows.length}</small>
+    <button class="secondary" data-field-page="1" ${fieldFilters.page===maxPage?"disabled":""}>Siguiente</button></div>`:"";
+  const target=byId("field-results");
+  const markup=`<div class="metrics field-metrics"><div class="metric">Asignadas<strong>${rows.length}</strong></div>
+      <div class="metric">${isSupervisor()?"Completadas":"Entregadas"}<strong>${done}</strong></div>
+      <div class="metric">${isSupervisor()?"Cumplimiento":"Avance"}<strong>${percent}</strong></div></div>`+cards(page)+paging;
+  if (target.lastMarkup!==markup) { target.innerHTML=markup; target.lastMarkup=markup; }
+}
+
+function paintNotifications(items) {
+  const root=byId("field-notifications");
+  if (!root) return;
+  const text=items.map(n=>`<button class="secondary notification-row" data-notification="${n.id}" data-notification-activity="${n.activity_id}">
+    <strong>${safe(n.worker)}</strong><span>${safe(n.title)}</span><small>${date(n.created_at)}</small></button>`).join("");
+  const markup=`<h2>Entregas nuevas <span class="badge">${items.length}</span></h2>`+
+    (text || '<p class="muted">No hay entregas sin revisar.</p>');
+  if (root.lastMarkup!==markup) { root.innerHTML=markup; root.lastMarkup=markup; }
 }
 
 function auditResults(rows) {
@@ -274,7 +356,7 @@ function cards(rows) {
   return rows.map(a => `<article class="panel split"><div><h3>${safe(a.title)}</h3>
     <p>Destino: ${safe(a.destination)}</p><small>Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
     <div class="actions">${a.open_incidents ? `<span class="badge observed">${a.open_incidents} abierta(s)</span>` : ""}
-    ${badge(a.status)}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
+    ${badge(a.status)}${isSupervisor()? `<span class="badge">${a.opened_at?"Vista":"Aún no vista"}</span>`:""}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
     '<p class="panel muted">No hay actividades para este filtro.</p>';
 }
 
@@ -300,7 +382,7 @@ function paintShifts() {
     (!shiftFilters.day || calendar.format(new Date(shift.planned_start)) === shiftFilters.day) &&
     (!shiftFilters.person || String(shift.worker_id) === shiftFilters.person));
   const stops = visible.flatMap(shift => shift.activities);
-  const done = stops.filter(activity => activity.status === "valid").length;
+  const done = stops.filter(activity => ["valid","submitted"].includes(activity.status)).length;
   const totals = `<section class="panel"><h2>${shiftFilters.day ? "Totales del día" : "Totales de la selección"}</h2>
     <p>${stops.length} asignadas · ${done} completadas · ${stops.length - done} sin completar ·
     ${stops.length ? Math.round(100 * done / stops.length) : 0}% de avance</p></section>`;
@@ -322,6 +404,8 @@ async function render() {
   const selected = rows.find(a => a.id === state.id);
   if (selected) {
     content.innerHTML = await details(selected);
+    const proof=byId("activity-proof");
+    if (proof) proof.lastMarkup=proof.innerHTML;
     return;
   }
   const workers = isSupervisor() && state.tab !== "ServiceProof" ? await api("/api/workers") : [];
@@ -356,43 +440,56 @@ async function render() {
     }
     return;
   }
-  content.innerHTML = (state.tab === "FieldTrack" ? metrics(rows) : "") +
-    (state.tab === "FieldTrack" && isSupervisor() ? assignForm(workers) : "") + cards(rows);
+  if (state.tab === "FieldTrack") {
+    fieldRows=rows;
+    fieldWorkers=workers;
+    if (isSupervisor()) savedPlaces=await api("/api/route-history/places");
+    content.innerHTML=fieldControls(workers)+`<div class="field-layout"><div>
+      ${isSupervisor()?assignForm(workers):""}<div id="field-results"></div></div>
+      ${isSupervisor()?'<aside class="panel field-notifications" id="field-notifications"></aside>':""}</div>`;
+    paintField();
+    if (isSupervisor()) paintNotifications(await api("/api/activity-notifications"));
+    return;
+  }
+  content.innerHTML=cards(rows);
 }
 
 async function refreshVisible() {
   document.querySelectorAll("[data-shift-deadline]").forEach(warning => {
-    warning.hidden = Date.now() <= Date.parse(warning.dataset.shiftDeadline);
+    warning.hidden=Date.now()<=Date.parse(warning.dataset.shiftDeadline);
   });
-  const timeline = byId("timeline");
-  const audit = byId("audit-results");
-  if (!state.user || busy || refreshActive || document.hidden || (!timeline && !audit)) return;
-  const user = state.user;
-  const selected = state.id;
-  const sync = timeline ? byId("message-sync") : byId("audit-sync");
-  refreshActive = true;
+  const proof=byId("proof-sync"), audit=byId("audit-results"), field=byId("field-results");
+  if (!state.user || busy || refreshActive || document.hidden || (!proof && !audit && !field)) return;
+  const user=state.user, selected=state.id;
+  refreshActive=true;
   try {
-    const data = await api(timeline ? activityPath(selected) : "/api/activities");
-    if (state.user !== user || busy || !sync.isConnected) return;
-    if (timeline) {
-      const markup = historyItems(data.events);
-      if (timeline.lastMarkup !== markup) {
-        timeline.innerHTML = markup;
-        timeline.lastMarkup = markup;
+    if (proof) {
+      const data=await api(activityPath(selected));
+      if (!proof.isConnected || state.user!==user || busy) return;
+      const target=byId("activity-proof");
+      const markup=supervisorProof(data);
+      if (target.lastMarkup!==markup && !target.contains(document.activeElement?.closest("form"))) {
+        for (const editor of content.querySelectorAll('form[data-form="edit"]')) {
+          if (data.evidence.length) editor.closest("details").hidden=true;
+        }
+        const openIds=[...target.querySelectorAll("[data-proof-card][open]")].map(el=>el.dataset.proofCard);
+        target.innerHTML=markup;
+        target.lastMarkup=markup;
+        target.querySelectorAll("[data-proof-card]").forEach(el=>{el.open=openIds.includes(el.dataset.proofCard);});
       }
+      proof.textContent="Actualización automática";
     } else {
-      auditRows = data;
-      paintAudit();
+      const [rows,items]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : []]);
+      if (state.user!==user || busy || !(audit || field).isConnected) return;
+      if (audit) { auditRows=rows; paintAudit(); }
+      else { fieldRows=rows; paintField(); paintNotifications(items); }
     }
-    sync.textContent = "Actualización automática cada 3 segundos.";
   } catch {
-    if (sync.isConnected) sync.textContent = "Conexión interrumpida. Reintentando…";
-  } finally {
-    refreshActive = false;
-  }
+    if (proof?.isConnected) proof.textContent="Conexión interrumpida. Reintentando…";
+  } finally { refreshActive=false; }
 }
 
-setInterval(refreshVisible, 3000);
+setInterval(refreshVisible, 2000);
 document.addEventListener("visibilitychange", refreshVisible);
 
 function openAssignmentMap(form) {
@@ -455,25 +552,6 @@ function openAssignmentMap(form) {
   }
 }
 
-function captureGps(button) {
-  const set = (lat, lon, text) => {
-    if (!button.form.isConnected) return;
-    button.form.elements.lat.value = lat;
-    button.form.elements.lon.value = lon;
-    byId("gps-status").textContent = text;
-  };
-  if (button.dataset.gps === "demo") {
-    set(button.dataset.lat, button.dataset.lon, "Coordenadas simuladas del destino.");
-  } else if (navigator.geolocation) {
-    navigator.geolocation.getCurrentPosition(({ coords }) =>
-      set(coords.latitude, coords.longitude, "Ubicación capturada (±" + Math.round(coords.accuracy) + " m)."),
-      () => notice("El navegador no pudo obtener la ubicación.", true),
-      { enableHighAccuracy: true, timeout: 15000 });
-  } else {
-    notice("La geolocalización requiere permisos del navegador y localhost o HTTPS.", true);
-  }
-}
-
 byId("access").addEventListener("submit", event => {
   event.preventDefault();
   const fields = Object.fromEntries(new FormData(event.target));
@@ -499,8 +577,22 @@ byId("workspace").onclick = event => {
       await navigator.clipboard.writeText(`${lat.value}, ${lon.value}`);
       byId("map-status").textContent = "Coordenadas copiadas.";
     }, button);
-  } else if (button.hasAttribute("data-gps")) {
-    captureGps(button);
+  } else if (button.dataset.fieldPage) {
+    fieldFilters.page=Math.max(0,fieldFilters.page+Number(button.dataset.fieldPage));
+    paintField();
+    byId("field-results").scrollIntoView({block:"nearest"});
+  } else if (button.dataset.notification) {
+    run(async()=>{
+      await api(`/api/activity-notifications/${button.dataset.notification}/read`,{});
+      state.id=Number(button.dataset.notificationActivity);
+      await render();
+    },button);
+  } else if (button.dataset.reviewId) {
+    run(async()=>{
+      const reason=button.dataset.reason;
+      await api(`/api/evidence/${button.dataset.reviewId}/review`,{decision:reason==="valid"?"valid":"observed",text:quickReasons[reason]});
+      await refreshProof();
+    },button);
   } else if (button.hasAttribute("data-power-bi")) {
     run(showPowerBi, button);
   } else if (button.hasAttribute("data-clear-filters")) {
@@ -531,6 +623,24 @@ byId("workspace").onclick = event => {
     }, button);
   }
 };
+async function refreshProof() {
+  const area=byId("activity-proof");
+  const data=await api(activityPath(state.id));
+  if (!area?.isConnected) return;
+  const openIds=[...area.querySelectorAll("[data-proof-card][open]")].map(node=>node.dataset.proofCard);
+  area.innerHTML=supervisorProof(data);
+  area.lastMarkup=area.innerHTML;
+  area.querySelectorAll("[data-proof-card]").forEach(node=>{node.open=openIds.includes(node.dataset.proofCard);});
+  notice("Decisión guardada.");
+}
+function updateFieldFilter(event) {
+  const key=event.target.id.replace("field-","");
+  if (!event.target.id.startsWith("field-") || !Object.hasOwn(fieldFilters,key)) return false;
+  fieldFilters[key]=event.target.value;
+  fieldFilters.page=0;
+  paintField();
+  return true;
+}
 function updateAuditFilter(event) {
   const key = event.target.id;
   if (!Object.hasOwn(auditFilters, key) || !byId("audit-results")) return;
@@ -538,6 +648,21 @@ function updateAuditFilter(event) {
   paintAudit();
 }
 content.onchange = event => {
+  if (updateFieldFilter(event)) return;
+  if (event.target.matches(".camera-action input")) {
+    event.target.closest(".camera-action").querySelector("[data-camera-file]").textContent=
+      event.target.files.length ? "Foto lista para enviar." : "Toca para tomar una foto.";
+    return;
+  }
+  if (event.target.matches("[data-assignment-place]")) {
+    const place=savedPlaces.find(p=>p.id===Number(event.target.value));
+    if (place) for (const [key,value] of Object.entries({destination:place.name,lat:place.lat,lon:place.lon,radius:place.radius})) {
+      const input=event.target.form.elements[key];
+      input.value=value;
+      input.dispatchEvent(new Event("input"));
+    }
+    return;
+  }
   if (event.target.name === "worker_id" && event.target.form?.dataset.form === "shift-plan") renderShiftChoices();
   else if (event.target.id === "shift-day" || event.target.id === "shift-person") {
     shiftFilters[event.target.id === "shift-day" ? "day" : "person"] = event.target.value;
@@ -545,11 +670,13 @@ content.onchange = event => {
   } else updateAuditFilter(event);
 };
 content.oninput = event => {
-  if (event.target.id === "search") updateAuditFilter(event);
+  if (event.target.id === "field-search") updateFieldFilter(event);
+  else if (event.target.id === "search") updateAuditFilter(event);
 };
 content.onsubmit = event => {
-  event.preventDefault();
   const form = event.target;
+  if (!form.dataset.form) return;
+  event.preventDefault();
   const data = new FormData(form, event.submitter);
   const fields = Object.fromEntries(data);
   run(async () => {
@@ -583,17 +710,21 @@ content.onsubmit = event => {
         break;
       }
       case "assign":
-        await api("/api/activities", { ...fields, due: fields.due + ":00-05:00" });
+      case "edit":
+        await api(form.dataset.form==="edit" ? path+"/edit" : "/api/activities", { ...fields, due: fields.due + ":00-05:00" });
         break;
-      case "proof": await api(path + "/evidence", data); break;
-      case "message": {
-        await api(path + "/messages", fields);
-        form.reset();
-        byId("timeline").innerHTML = historyItems((await api(path)).events);
-        notice("Mensaje enviado.");
+      case "proof":
+      case "evidence-note": {
+        const original=await api(path+(form.dataset.form==="proof"?"/evidence":"/evidence-notes"),data);
+        const updated=await api(path);
+        byId("activity-proof").innerHTML=receipt(updated);
+        notice(original.received ? "Entrega registrada." : "Cambios guardados.");
         return;
       }
-      case "review": await api("/api/evidence/" + form.dataset.id + "/review", fields); break;
+      case "review":
+        await api("/api/evidence/" + form.dataset.id + "/review", fields);
+        await refreshProof();
+        return;
     }
     await render();
     notice("Cambios guardados.");

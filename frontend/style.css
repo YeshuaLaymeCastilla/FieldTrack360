@@ -201,3 +201,32 @@ td,th,.evidence,.shift-stops li{border-color:#405c73}
 .national-layer-box{border:1px solid #466680;border-radius:12px;margin:10px 0 0;padding:0 12px}
 .national-layer-box legend{font-size:.88rem;color:#b7cde0;padding:0 6px}
 .national-layer-box select{width:auto;min-height:34px;padding:3px 8px}
+
+/* Commercial operations workspace */
+:root{--sales-accent:#58d3bf;--sales-ink:#edf6ff}
+#workspace>.split{background:linear-gradient(110deg,#172747,#155247);border-left:5px solid var(--sales-accent)}
+#workspace nav.module-nav{display:grid;grid-template-columns:repeat(auto-fit,minmax(138px,1fr));width:100%;gap:6px}
+#workspace .module-nav button{display:grid;justify-items:start;width:100%;text-align:left;padding:10px 13px}
+#workspace .module-nav small{font-weight:450;font-size:.76rem}
+.field-layout,.national-map-area{display:grid;grid-template-columns:minmax(0,1fr) minmax(230px,300px);gap:14px;align-items:start}
+.field-layout>div:only-child{grid-column:1/-1}
+.field-notifications{position:sticky;top:80px;max-height:60vh;overflow:auto}
+.notification-row,.saved-place{display:grid;justify-items:start;width:100%;text-align:left;gap:3px;margin:6px 0}
+.notification-row strong,.saved-place strong{color:#9af0dc}
+.saved-places{border:1px solid #416078;border-radius:12px;padding:12px;margin-top:10px;max-height:57vh;overflow:auto;background:#152740}
+#national-recorded-days{margin:6px 0}
+#national-recorded-days [aria-pressed=true]{background:#196559}
+.camera-action{position:relative;border:1px dashed #7298a9;border-radius:14px;background:#1b3a48;padding:14px;color:var(--sales-ink)}
+.camera-action span{font-size:1.11rem;font-weight:700}
+.camera-action input{padding:5px;min-height:44px}
+.camera-action input::file-selector-button{background:#246b61;color:#fff;border:0;border-radius:8px;padding:8px 12px}
+.receipt{background:#164638;padding:14px;border:1px solid #3c9075;border-radius:12px;margin:12px 0}
+.receipt-note{padding:8px 0;border-top:1px solid #416078}
+.proof-review summary{padding:7px 2px}
+.quick-review{margin:10px 0}
+@media(max-width:780px){.field-layout,.national-map-area{grid-template-columns:1fr}.field-notifications{position:static}.saved-places{max-height:34vh}}
+@media(max-width:550px){#workspace nav.module-nav{grid-template-columns:repeat(2,minmax(0,1fr))}}
+
+.camera-action input{position:absolute;inset:0;width:100%;height:100%;opacity:0;cursor:pointer}
+.camera-action:focus-within{outline:2px solid #65ddc8;outline-offset:3px}
+.field-paging{justify-content:center;margin:12px 0}

@@ -27,7 +27,13 @@
   </form>
 </section>
 <section id="workspace" hidden>
-  <nav aria-label="Módulos"><button data-tab="FieldTrack">FieldTrack</button><button data-tab="ServiceProof">ServiceProof · Evidencias</button><button data-tab="Jornadas">Jornadas</button><button data-tab="AuditTrack">AuditTrack</button><button data-tab="Seguimiento" hidden>Seguimiento GPS</button></nav>
+  <nav class="module-nav" aria-label="Módulos">
+    <button data-tab="FieldTrack"><span>Actividades</span><small>FieldTrack</small></button>
+    <button data-tab="ServiceProof"><span>Evidencias</span><small>ServiceProof</small></button>
+    <button data-tab="Jornadas"><span>Jornadas</span><small>Operación diaria</small></button>
+    <button data-tab="AuditTrack"><span>Productividad</span><small>AuditTrack</small></button>
+    <button data-tab="Seguimiento" hidden><span>Mapa y rutas</span><small>Seguimiento GPS</small></button>
+  </nav>
   <div class="split"><h1 id="heading"></h1><a class="button" id="export" href="/api/reports/activities.csv" hidden>Descargar CSV para Power BI</a></div>
   <div id="content"></div>
 </section>

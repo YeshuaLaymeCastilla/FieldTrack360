@@ -126,3 +126,34 @@ CREATE TABLE IF NOT EXISTS shift_geofences (
     created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS geofences_shift ON shift_geofences(shift_id);
+
+CREATE TABLE IF NOT EXISTS activity_views (
+    activity_id INTEGER NOT NULL REFERENCES activities(id),
+    worker_id INTEGER NOT NULL REFERENCES users(id),
+    opened_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now')),
+    PRIMARY KEY (activity_id, worker_id)
+);
+CREATE TABLE IF NOT EXISTS evidence_notes (
+    id INTEGER PRIMARY KEY,
+    evidence_id INTEGER NOT NULL REFERENCES evidence(id),
+    note TEXT NOT NULL,
+    photo BLOB,
+    original BLOB,
+    created_at TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%SZ','now'))
+);
+CREATE INDEX IF NOT EXISTS evidence_notes_by_evidence ON evidence_notes(evidence_id,id);
+CREATE TABLE IF NOT EXISTS evidence_notification_reads (
+    supervisor_id INTEGER NOT NULL REFERENCES users(id),
+    evidence_id INTEGER NOT NULL REFERENCES evidence(id),
+    PRIMARY KEY (supervisor_id,evidence_id)
+);
+CREATE INDEX IF NOT EXISTS evidence_by_creation ON evidence(created_at,id);
+CREATE TABLE IF NOT EXISTS saved_places (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    category TEXT NOT NULL,
+    lat REAL NOT NULL,
+    lon REAL NOT NULL,
+    radius INTEGER NOT NULL,
+    UNIQUE(name,lat,lon)
+);

@@ -47,10 +47,18 @@ def workers(user=Depends(supervisor)):
 @router.get("/activities")
 def activities(user=Depends(current_user)):
     with connect() as db:
-        return [dict(row) for row in db.execute("""
-            SELECT r.*,a.lat,a.lon,a.radius FROM activity_report r JOIN activities a ON a.id=r.id
+        rows = [dict(row) for row in db.execute("""
+            SELECT r.*,a.lat,a.lon,a.radius,v.opened_at
+            FROM activity_report r JOIN activities a ON a.id=r.id
+            LEFT JOIN activity_views v ON v.activity_id=a.id AND v.worker_id=a.worker_id
             WHERE (?='supervisor' OR a.worker_id=?) ORDER BY r.due_utc,r.id
         """, (user["role"], user["id"]))]
+    if user["role"] == "worker":
+        for row in rows:
+            row["status"] = "submitted" if row["evidence_utc"] else "pending"
+            row.pop("open_incidents", None)
+            row.pop("distance_m", None)
+    return rows
 
 
 @router.post("/activities", status_code=201)
@@ -63,4 +71,31 @@ def assign(body: Assignment, user=Depends(supervisor)):
             INSERT INTO activities(title,destination,worker_id,due,lat,lon,radius) VALUES (?,?,?,?,?,?,?)
         """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius)).lastrowid
         event(db, activity_id, user["id"], "assignment", "Actividad asignada.")
+    return {"id": activity_id}
+
+@router.post("/activities/{activity_id}/edit")
+def edit(activity_id: int, body: Assignment, user=Depends(supervisor)):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        previous = activity_for(db, activity_id, user)
+        if db.execute("SELECT 1 FROM evidence WHERE activity_id=?", (activity_id,)).fetchone():
+            raise HTTPException(409, "La asignación ya tiene evidencia. Conservamos los datos con los que fue registrada.")
+        if not db.execute("SELECT 1 FROM users WHERE role='worker' AND id=?", (body.worker_id,)).fetchone():
+            raise HTTPException(422, "Selecciona un trabajador válido.")
+        if previous["worker_id"] != body.worker_id:
+            shift = db.execute("""
+                SELECT s.id,s.started_at FROM work_shift_activities link JOIN work_shifts s ON s.id=link.shift_id
+                WHERE link.activity_id=?
+            """, (activity_id,)).fetchone()
+            if shift:
+                count = db.execute("SELECT count(*) FROM work_shift_activities WHERE shift_id=?", (shift["id"],)).fetchone()[0]
+                if shift["started_at"] or count <= 1:
+                    raise HTTPException(409, "Para cambiar el responsable primero ajusta la jornada vinculada.")
+                db.execute("DELETE FROM work_shift_activities WHERE activity_id=?", (activity_id,))
+        due = body.due.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
+        db.execute("""
+            UPDATE activities SET title=?,destination=?,worker_id=?,due=?,lat=?,lon=?,radius=? WHERE id=?
+        """, (body.title, body.destination, body.worker_id, due, body.lat, body.lon, body.radius, activity_id))
+        db.execute("DELETE FROM activity_views WHERE activity_id=?", (activity_id,))
+        event(db, activity_id, user["id"], "assignment_edit", "Asignación actualizada por Supervisión.")
     return {"id": activity_id}

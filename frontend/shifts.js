@@ -84,7 +84,7 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge) {
     const budget = clockSpan(Date.parse(shift.planned_end) - Date.parse(shift.planned_start));
     const schedule = shift.finished_at ? (shift.finished_at <= shift.planned_end ? "Cerrada en plazo" : "Cerrada fuera de plazo")
       : (active ? (now > shift.planned_end ? "En curso · plazo vencido" : "En curso") : "Programada");
-    const missing = shift.activities.filter(activity => activity.status !== "valid");
+    const missing = shift.activities.filter(activity => supervisor ? activity.status !== "valid" : activity.status === "pending");
     const completed = shift.activities.length - missing.length;
     const percent = shift.activities.length ? Math.round(100 * completed / shift.activities.length) : 0;
     const peruDate = new Date(Date.parse(shift.planned_start) - 5 * 3600000);

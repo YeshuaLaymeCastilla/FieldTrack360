@@ -20,13 +20,22 @@ class Message(BaseModel):
 
 
 class Review(Message):
-    decision: Literal["valid", "rejected"]
+    decision: Literal["valid", "observed", "rejected"]
 
 
 @router.get("/activities/{activity_id}")
 def detail(activity_id: int, user=Depends(current_user)):
     with connect() as db:
         activity_for(db, activity_id, user)
+        if user["role"] == "worker":
+            db.execute("INSERT OR IGNORE INTO activity_views(activity_id,worker_id) VALUES (?,?)",
+                       (activity_id,user["id"]))
+            receipts = [dict(row) for row in db.execute("""
+                SELECT id,note,created_at FROM evidence WHERE activity_id=? ORDER BY id DESC
+            """, (activity_id,))]
+            for receipt in receipts:
+                receipt["notes"] = notes_for(db,receipt["id"],False)
+            return {"evidence": receipts}
         photos = [dict(row) for row in db.execute("""
             SELECT e.id,e.lat,e.lon,e.distance,e.note,e.exif,e.flags,e.status,e.created_at,
                    EXISTS(SELECT 1 FROM evidence_originals o WHERE o.evidence_id=e.id) AS has_original,
@@ -37,19 +46,42 @@ def detail(activity_id: int, user=Depends(current_user)):
         for photo in photos:
             photo["exif"] = json.loads(photo["exif"])
             photo["flags"] = json.loads(photo["flags"])
-        events = [dict(row) for row in db.execute("""
-            SELECT e.kind,e.detail,e.created_at,u.name FROM events e JOIN users u ON u.id=e.actor_id
-            WHERE e.activity_id=? ORDER BY e.id
-        """, (activity_id,))]
-    return {"evidence": photos, "events": events}
+            if photo["distance"] < 0:
+                photo["lat"] = photo["lon"] = photo["distance"] = None
+            photo["notes"] = notes_for(db,photo["id"],True)
+        return {"evidence": photos}
 
 
-@router.post("/activities/{activity_id}/messages", status_code=201)
-def message(activity_id: int, body: Message, user=Depends(current_user)):
+def notes_for(db, evidence_id, supervisor_view):
+    rows = [dict(row) for row in db.execute("""
+        SELECT id,note,created_at,photo IS NOT NULL AS has_photo FROM evidence_notes
+        WHERE evidence_id=? ORDER BY id
+    """,(evidence_id,))]
+    if not supervisor_view:
+        for row in rows:
+            row.pop("has_photo")
+    return rows
+
+
+@router.get("/activity-notifications")
+def notifications(user=Depends(supervisor)):
     with connect() as db:
-        activity_for(db, activity_id, user)
-        event(db, activity_id, user["id"], "message", body.text)
-    return {"ok": True}
+        return [dict(row) for row in db.execute("""
+            SELECT e.id,e.activity_id,e.created_at,a.title,u.name AS worker FROM evidence e
+            JOIN activities a ON a.id=e.activity_id JOIN users u ON u.id=a.worker_id
+            LEFT JOIN evidence_notification_reads r ON r.evidence_id=e.id AND r.supervisor_id=?
+            WHERE r.evidence_id IS NULL AND e.created_at>=strftime('%Y-%m-%dT%H:%M:%SZ','now','-30 days')
+            ORDER BY e.created_at DESC,e.id DESC
+        """,(user["id"],))]
+
+
+@router.post("/activity-notifications/{evidence_id}/read")
+def mark_notification(evidence_id: int,user=Depends(supervisor)):
+    with connect() as db:
+        if not db.execute("SELECT 1 FROM evidence WHERE id=?",(evidence_id,)).fetchone():
+            raise HTTPException(404,"Notificación no disponible.")
+        db.execute("INSERT OR IGNORE INTO evidence_notification_reads VALUES (?,?)",(user["id"],evidence_id))
+    return {"ok":True}
 
 
 @router.post("/evidence/{evidence_id}/review")
@@ -59,14 +91,22 @@ def review(evidence_id: int, body: Review, user=Depends(supervisor)):
         row = db.execute("SELECT activity_id,status FROM evidence WHERE id=?", (evidence_id,)).fetchone()
         if not row:
             raise HTTPException(404, "Evidencia no disponible.")
-        if row["status"] != "observed":
-            raise HTTPException(409, "La evidencia ya tiene una decisión.")
+        if db.execute("SELECT 1 FROM evidence WHERE activity_id=? AND id>? LIMIT 1",
+                      (row["activity_id"],evidence_id)).fetchone():
+            raise HTTPException(409,"Revisa la evidencia más reciente de la actividad.")
         db.execute("UPDATE evidence SET status=? WHERE id=?", (body.decision, evidence_id))
-        db.execute("""
-            UPDATE incidents SET closed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now'),resolution=?
-            WHERE evidence_id=?
-        """, (body.text, evidence_id))
-        decision = "aprobada" if body.decision == "valid" else "rechazada"
+        if body.decision == "observed":
+            db.execute("""
+                INSERT INTO incidents(evidence_id,closed_at,resolution) VALUES (?,NULL,?)
+                ON CONFLICT(evidence_id) DO UPDATE SET closed_at=NULL,resolution=excluded.resolution
+            """,(evidence_id,body.text))
+        else:
+            db.execute("""
+                INSERT INTO incidents(evidence_id,closed_at,resolution)
+                VALUES (?,strftime('%Y-%m-%dT%H:%M:%SZ','now'),?)
+                ON CONFLICT(evidence_id) DO UPDATE SET closed_at=excluded.closed_at,resolution=excluded.resolution
+            """,(evidence_id,body.text))
+        decision = {"valid":"aceptada","observed":"observada","rejected":"rechazada"}[body.decision]
         event(db, row["activity_id"], user["id"], "review", f"Evidencia {decision}. {body.text}")
     return {"ok": True}
 
@@ -91,8 +131,9 @@ def export(user=Depends(supervisor)):
         writer.writerow([column[0] for column in cursor.description])
         for row in cursor:
             writer.writerow([
+                None if column == "distance_m" and value is not None and value < 0 else
                 "'" + value if isinstance(value, str) and value.lstrip().startswith(("=", "+", "-", "@")) else value
-                for value in row
+                for column,value in zip(row.keys(),row)
             ])
     return Response(output.getvalue().encode("utf-8-sig"), media_type="text/csv",
                     headers={"Content-Disposition": 'attachment; filename="fieldtrack-activities.csv"',

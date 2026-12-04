@@ -77,6 +77,10 @@ def list_shifts(user=Depends(current_user)):
             if shift["finished_at"] and activity["evidence_utc"] and activity["evidence_utc"] > shift["finished_at"]:
                 activity["status"] = "pending"
                 activity["evidence_utc"] = None
+            if user["role"] == "worker":
+                activity["status"] = "submitted" if activity["evidence_utc"] else "pending"
+                for private in ("current_status","category","has_photo","reason","recorded_at"):
+                    activity.pop(private,None)
             shift["activities"].append(activity)
     return {"server_time": utc(datetime.now(timezone.utc)), "shifts": list(shifts.values())}
 
@@ -147,7 +151,7 @@ def close_shift(shift_id, reports, photos, user):
             raise HTTPException(409, "Registra la salida antes de cerrar la jornada.")
         pending = {row["id"]: row for row in db.execute("""
             SELECT r.* FROM work_shift_activities link JOIN activity_report r ON r.id=link.activity_id
-            WHERE link.shift_id=? AND r.status!='valid'
+            WHERE link.shift_id=? AND r.evidence_utc IS NULL
         """, (shift_id,))}
         if set(pending) != set(reports):
             raise HTTPException(409, "Documenta todas las entregas sin completar. Si cambió el estado de una entrega, vuelve a abrir la jornada.")

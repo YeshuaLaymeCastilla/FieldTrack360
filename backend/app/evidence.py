@@ -2,12 +2,13 @@ import hashlib
 import json
 import math
 import sqlite3
+import time
 from io import BytesIO
 
 from fastapi import APIRouter, Depends, Form, HTTPException, Response, UploadFile
 from PIL import Image, ImageOps
 
-from .auth import current_user
+from .auth import current_user, supervisor
 from .db import connect, event
 from .operations import activity_for
 
@@ -66,38 +67,46 @@ def inspect_photo(raw):
 @router.post("/activities/{activity_id}/evidence", status_code=201)
 def submit(
     activity_id: int, photo: UploadFile,
-    lat: float = Form(ge=-90, le=90), lon: float = Form(ge=-180, le=180),
     note: str = Form(default="", max_length=600), user=Depends(current_user),
 ):
     if user["role"] != "worker":
         raise HTTPException(403, "El trabajador asignado registra la evidencia.")
     with connect() as db:
-        activity = activity_for(db, activity_id, user)
-    raw = photo.file.read(MAX_BYTES + 1)
-    if not raw or len(raw) > MAX_BYTES:
-        raise HTTPException(413, "Sube una imagen de hasta 8 MB.")
-    try:
-        metadata, preview = inspect_photo(raw)
-    except (OSError, ValueError, SyntaxError, TypeError, ZeroDivisionError, Image.DecompressionBombError):
-        raise HTTPException(422, "La imagen debe ser un JPEG, PNG o WebP válido de hasta 25 megapíxeles.")
+        activity_for(db, activity_id, user)
+    raw, metadata, preview = read_photo(photo)
     sha256 = hashlib.sha256(raw).hexdigest()
-    distance = distance_m(lat, lon, activity["lat"], activity["lon"])
-    flags = []
-    if distance > activity["radius"]:
-        flags.append("Ubicación fuera del radio asignado.")
-    if not metadata["captured_at"]:
-        flags.append("La foto no incluye fecha EXIF.")
-    if not metadata["embedded_gps"]:
-        flags.append("La foto no incluye ubicación EXIF verificable.")
-    elif distance_m(*metadata["gps"], lat, lon) > max(50, activity["radius"]):
-        flags.append("La ubicación EXIF no coincide con el GPS enviado.")
-    status = "observed" if flags else "valid"
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
-        latest = db.execute("SELECT status FROM evidence WHERE activity_id=? ORDER BY id DESC LIMIT 1",
-                            (activity_id,)).fetchone()
-        if latest and latest["status"] != "rejected":
-            raise HTTPException(409, "Ya hay una evidencia. Solo se puede reenviar tras un rechazo.")
+        activity = activity_for(db, activity_id, user)
+        target = (activity["lat"], activity["lon"])
+        now = int(time.time()*1000)
+        fix = db.execute("""
+            SELECT p.lat,p.lon,p.accuracy FROM gps_history p
+            JOIN work_shift_activities link ON link.shift_id=p.shift_id
+            JOIN work_shifts s ON s.id=p.shift_id
+            WHERE link.activity_id=? AND s.worker_id=? AND s.finished_at IS NULL
+              AND p.captured_at_ms BETWEEN ? AND ? AND p.accuracy<=45
+            ORDER BY p.captured_at_ms DESC LIMIT 1
+        """, (activity_id,user["id"],now-120000,now+5000)).fetchone()
+        phone = (fix["lat"],fix["lon"]) if fix else None
+        image_location = metadata["gps"]
+        flags = []
+        if not metadata["captured_at"]:
+            flags.append("La foto no trae la fecha y hora en que se tomó.")
+        if not image_location:
+            flags.append("La foto no trae una ubicación que podamos comprobar.")
+        elif distance_m(*image_location,*target) > activity["radius"]:
+            flags.append("La foto se tomó fuera de la zona asignada.")
+        if image_location and phone and distance_m(*image_location,*phone) > max(50,fix["accuracy"]*2):
+            flags.append("La ubicación de la foto no coincide con la del teléfono.")
+        point = image_location or phone
+        metadata["location_source"] = "photo" if image_location else "phone" if phone else "unavailable"
+        metadata["phone_position"] = list(phone) if phone else None
+        lat,lon = point or target
+        distance = distance_m(lat,lon,*target) if point else -1
+        status = "observed" if flags else "valid"
+        if db.execute("SELECT 1 FROM evidence WHERE activity_id=? LIMIT 1",(activity_id,)).fetchone():
+            raise HTTPException(409,"La actividad ya tiene una entrega. Usa Observaciones para agregar información.")
         try:
             evidence_id = db.execute("""
                 INSERT INTO evidence(activity_id,image,sha256,lat,lon,distance,note,exif,flags,status)
@@ -110,11 +119,54 @@ def submit(
         if flags:
             db.execute("INSERT INTO incidents(evidence_id) VALUES (?)", (evidence_id,))
         event(db, activity_id, user["id"], "evidence", "Evidencia registrada. " + " ".join(flags))
-    return {"id": evidence_id, "status": status}
+    return {"id":evidence_id,"received":True}
+
+
+def read_photo(upload):
+    raw = upload.file.read(MAX_BYTES + 1)
+    if not raw or len(raw) > MAX_BYTES:
+        raise HTTPException(413,"Sube una imagen de hasta 8 MB.")
+    try:
+        metadata,preview = inspect_photo(raw)
+    except (OSError,ValueError,SyntaxError,TypeError,ZeroDivisionError,Image.DecompressionBombError):
+        raise HTTPException(422,"Usa una foto JPEG, PNG o WebP de hasta 25 megapíxeles.")
+    return raw,metadata,preview
+
+
+@router.post("/activities/{activity_id}/evidence-notes", status_code=201)
+def add_note(activity_id: int,note: str=Form(default="",max_length=600),
+             photo: UploadFile | None=None,user=Depends(current_user)):
+    if user["role"]!="worker":
+        raise HTTPException(403,"Solo el trabajador puede añadir observaciones a su entrega.")
+    text=note.strip()
+    if photo and photo.filename:
+        raw,_,preview=read_photo(photo)
+    else:
+        raw=preview=None
+    if not text and preview is None:
+        raise HTTPException(422,"Agrega un comentario o una foto.")
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        activity_for(db,activity_id,user)
+        receipt=db.execute("SELECT id FROM evidence WHERE activity_id=? ORDER BY id DESC LIMIT 1",(activity_id,)).fetchone()
+        if not receipt:
+            raise HTTPException(409,"Registra la entrega primero.")
+        db.execute("INSERT INTO evidence_notes(evidence_id,note,photo,original) VALUES (?,?,?,?)",
+                   (receipt["id"],text,preview,raw))
+    return {"received":True}
+
+
+@router.get("/evidence-notes/{note_id}/photo")
+def note_photo(note_id: int,user=Depends(supervisor)):
+    with connect() as db:
+        row=db.execute("SELECT photo FROM evidence_notes WHERE id=?",(note_id,)).fetchone()
+        if not row or row["photo"] is None:
+            raise HTTPException(404,"Foto no disponible.")
+    return Response(row["photo"],media_type="image/jpeg",headers={"Cache-Control":"no-store"})
 
 
 @router.get("/evidence/{evidence_id}/photo")
-def image(evidence_id: int, user=Depends(current_user)):
+def image(evidence_id: int, user=Depends(supervisor)):
     with connect() as db:
         row = db.execute("SELECT activity_id,image FROM evidence WHERE id=?", (evidence_id,)).fetchone()
         if not row:
@@ -124,7 +176,7 @@ def image(evidence_id: int, user=Depends(current_user)):
 
 
 @router.get("/evidence/{evidence_id}/original")
-def original(evidence_id: int, user=Depends(current_user)):
+def original(evidence_id: int, user=Depends(supervisor)):
     with connect() as db:
         row = db.execute("""
             SELECT e.activity_id,e.sha256,o.payload
