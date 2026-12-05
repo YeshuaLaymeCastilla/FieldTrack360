@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, supervisor
 from .db import connect
 from .shifts import worker_shift
-from .route_history import activity_fences, attributed_visits, readable_readings
+from .route_history import PERU, activity_fences, attributed_visits, readable_readings
 from .evidence import distance_m
 
 router = APIRouter(prefix="/api/tracking")
@@ -25,6 +25,8 @@ def record_position(shift_id: int, body: Position, user=Depends(current_user)):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         shift = worker_shift(db, shift_id, user)
+        if shift["field_day"] and datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()!=datetime.now(PERU).date():
+            raise HTTPException(409,"Terminó el día de esa jornada.")
         if not shift["started_at"] or shift["finished_at"]:
             raise HTTPException(409, "Solo puedes compartir ubicación durante una jornada activa.")
         now = int(time.time())
@@ -68,6 +70,8 @@ def record_batch(shift_id: int, body: PositionBatch, user=Depends(current_user))
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         shift = worker_shift(db, shift_id, user)
+        if shift["field_day"] and datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()!=datetime.now(PERU).date():
+            raise HTTPException(409,"Terminó el día de esa jornada.")
         if not shift["started_at"] or shift["finished_at"]:
             raise HTTPException(409, "Solo puedes compartir ubicación durante una jornada activa.")
         now = int(time.time())
@@ -156,6 +160,8 @@ def heartbeat(shift_id, body, user):
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
         shift=worker_shift(db,shift_id,user)
+        if shift["field_day"] and datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()!=datetime.now(PERU).date():
+            raise HTTPException(409,"Terminó el día de esa jornada.")
         if not shift["started_at"] or shift["finished_at"]:
             raise HTTPException(409,"La jornada ya no está activa.")
         warning="Android marcó una ubicación simulada." if body.state=="mocked" else None
@@ -214,6 +220,7 @@ def overview(response: Response, user=Depends(supervisor)):
                    signal.received_at AS signal_at,signal.state AS signal_state,signal.warning,signal.warning_at
             FROM users u LEFT JOIN work_shifts s ON s.worker_id=u.id
                 AND s.started_at IS NOT NULL AND s.finished_at IS NULL
+                AND date(s.planned_start,'-5 hours')=date('now','-5 hours')
             LEFT JOIN route_signals signal ON signal.shift_id=s.id
             WHERE u.role='worker' ORDER BY u.name,u.id
         """)]
@@ -241,8 +248,9 @@ def overview(response: Response, user=Depends(supervisor)):
         for row in db.execute("""
             SELECT h.shift_id,s.worker_id,h.lat,h.lon,h.accuracy,h.captured_at_ms,h.speed_mps,h.battery_pct
             FROM gps_history h JOIN work_shifts s ON s.id=h.shift_id
-            WHERE h.captured_at_ms>=? ORDER BY h.captured_at_ms,h.shift_id
-        """,(day_start,)):
+            WHERE h.captured_at_ms>=? AND h.captured_at_ms<? AND date(s.planned_start,'-5 hours')=date('now','-5 hours')
+            ORDER BY h.captured_at_ms,h.shift_id
+        """,(day_start,day_start+86400000)):
             point=dict(row)
             route=by_worker.get(point.pop("worker_id"))
             if route:

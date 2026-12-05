@@ -148,7 +148,8 @@ def save_place(body:Geofence,user=Depends(supervisor)):
 
 
 @router.get("")
-def routes(day: date, response: Response, user=Depends(supervisor)):
+def routes(day: date,response: Response,user=Depends(supervisor),worker_id: int | None=None,
+           department: str="",city: str=""):
     response.headers["Cache-Control"]="no-store"
     since,until=day_limits(day)
     lower=max(since,int(time.time()*1000)-RETENTION_MS)
@@ -159,11 +160,16 @@ def routes(day: date, response: Response, user=Depends(supervisor)):
                 UNION SELECT shift_id FROM shift_location_points
                     WHERE COALESCE(captured_at_ms,received_at*1000)>=? AND COALESCE(captured_at_ms,received_at*1000)<?
             )
-            SELECT s.id,s.title,u.name,s.finished_at,(c.shift_id IS NOT NULL) AS has_history
+            SELECT s.id,s.title,u.name,s.finished_at,s.worker_id,(c.shift_id IS NOT NULL) AS has_history
             FROM work_shifts s JOIN users u ON u.id=s.worker_id LEFT JOIN captured c ON c.shift_id=s.id
-            WHERE c.shift_id IS NOT NULL OR (s.finished_at IS NULL AND substr(datetime(s.planned_start,'-5 hours'),1,10)=?)
+            WHERE (c.shift_id IS NOT NULL OR (s.finished_at IS NULL AND date(s.planned_start,'-5 hours')=?))
+              AND (? IS NULL OR s.worker_id=?)
+              AND ((?='' AND ?='') OR EXISTS(
+                  SELECT 1 FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
+                  WHERE link.shift_id=s.id AND (?='' OR a.department=?) AND (?='' OR a.city=?)
+              ))
             ORDER BY has_history DESC,s.planned_start DESC,u.name
-        """,(lower,until,lower,until,day.isoformat()))]
+        """,(lower,until,lower,until,day.isoformat(),worker_id,worker_id,department,city,department,department,city,city))]
 
 
 @router.get("/{shift_id}")

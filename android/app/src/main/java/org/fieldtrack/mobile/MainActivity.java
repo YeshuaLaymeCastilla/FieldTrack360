@@ -74,16 +74,18 @@ public final class MainActivity extends Activity {
     }
 
     private void setScreen(android.view.View screen) {
-        setContentView(screen);
+        var layout=new android.widget.FrameLayout(this);
+        layout.addView(screen,new android.widget.FrameLayout.LayoutParams(-1,-1));
+        setContentView(layout);
         if (Build.VERSION.SDK_INT>=35) {
-            screen.setOnApplyWindowInsetsListener((view,insets)->{
+            layout.setOnApplyWindowInsetsListener((view,insets)->{
                 var bars=insets.getInsets(android.view.WindowInsets.Type.systemBars()
                         | android.view.WindowInsets.Type.displayCutout()
                         | android.view.WindowInsets.Type.ime());
                 view.setPadding(bars.left,bars.top,bars.right,bars.bottom);
-                return insets;
+                return android.view.WindowInsets.CONSUMED;
             });
-            screen.requestApplyInsets();
+            layout.requestApplyInsets();
         }
     }
 
@@ -182,7 +184,7 @@ public final class MainActivity extends Activity {
         settings.setAllowFileAccess(false);
         settings.setAllowContentAccess(false);
         settings.setGeolocationEnabled(false);
-        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.14");
+        settings.setUserAgentString(settings.getUserAgentString()+" FieldTrackAndroid/1.15");
         String host=Uri.parse(SERVER).getHost();
         page.setWebViewClient(new WebViewClient() {
             @Override public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {

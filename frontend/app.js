@@ -1,3 +1,4 @@
+import {executiveMetrics,locationValues,matchActivity,newestFirst} from "./activity-query.js";
 import { prepareMapAudio } from "./national-map.js";
 import { closeViewer, openViewer, stopSharing, syncSharing, toggleSharing } from "./tracking.js";
 import { shiftSummary, shiftPlan, shiftChoices, shiftCards } from "./shifts.js";
@@ -6,10 +7,17 @@ const android = navigator.userAgent.includes("FieldTrackAndroid/");
 const native = (action, id="") => { window.location.href=`fieldtrack://${action}/${id}`; };
 const byId = id => document.getElementById(id);
 const content = byId("content");
-const auditFilters = { worker: "", period: "all", status: "", incident: "", search: "", from: "", to: "" };
+const auditFilters = { department:"",city:"",category:"",day:"",worker: "", period: "all", status: "", incident: "", search: "", from: "", to: "" };
 const state = { user: null, tab: "FieldTrack", id: null, ...auditFilters };
 let auditRows = [];
-let auditShifts = [];
+let auditWorkers = [];
+const comparison={left:"",right:""};
+let assignmentDraft;
+const evidenceFilters={worker:"",day:"",department:"",city:"",category:"",search:"",page:0};
+let evidenceRows=[];
+let nextWorkerRefresh=0;
+const listFilters=()=>state.tab==="ServiceProof"?evidenceFilters:fieldFilters;
+const listRows=()=>state.tab==="ServiceProof"?evidenceRows:fieldRows;
 let fieldRows = [];
 let fieldWorkers = [];
 let savedPlaces = [];
@@ -82,6 +90,30 @@ async function api(path, body, {signal} = {}) {
   return data;
 }
 
+function uploadEvidence(path,data,output) {
+  return new Promise((resolve,reject)=>{
+    const upload=new XMLHttpRequest();
+    upload.open("POST",path);
+    if (output) output.textContent="Preparando foto…";
+    upload.upload.onprogress=event=>{
+      if (!output || !event.lengthComputable) return;
+      const percent=Math.round(100*event.loaded/event.total);
+      output.textContent=percent<100?`Enviando foto… ${percent}%`:"Validando evidencia…";
+    };
+    upload.onload=()=>{
+      try {
+        const result=JSON.parse(upload.responseText);
+        if (upload.status<200 || upload.status>=300) {
+          if (upload.status===401) showLogin();
+          reject(new Error(typeof result.detail==="string"?result.detail:"No pudimos guardar la evidencia."));
+        } else resolve(result);
+      } catch { reject(new Error("El servidor no devolvió una respuesta válida.")); }
+    };
+    upload.onerror=()=>reject(new Error("Se interrumpió la conexión. La foto sigue lista para reintentar."));
+    upload.send(data);
+  });
+}
+
 let busy = false;
 async function run(action, button) {
   if (busy) return;
@@ -105,6 +137,8 @@ function showLogin() {
   byId("login").hidden = false;
   byId("access").reset();
   shiftRows = [];
+  assignmentDraft=null;
+  Object.assign(evidenceFilters,{worker:"",day:"",department:"",city:"",category:"",search:"",page:0});
   shiftActivities = [];
   Object.assign(fieldFilters,{worker:"",day:"",department:"",city:"",category:"",search:"",page:0});
   pendingReview=null;
@@ -120,7 +154,7 @@ function showLogin() {
 const isSupervisor = () => state.user.role === "supervisor";
 async function enter(user) {
   state.user = user;
-  if (!fieldFilters.day) fieldFilters.day=calendar.format(new Date());
+
   byId("person").textContent = user.name + (isSupervisor() ? " · Supervisión" : " · Campo");
   byId("identity").hidden = byId("workspace").hidden = false;
   byId("login").hidden = true;
@@ -153,8 +187,7 @@ function assignForm(workers, activity=null) {
     <div class="fields">
       <label>Departamento<select name="department" required><option value="">Seleccionar departamento</option>
         ${Object.keys(citiesByDepartment).map(dept=>`<option ${dept===activity?.department?"selected":""}>${safe(dept)}</option>`).join("")}</select></label>
-      <label>Ciudad<input name="city" list="assignment-cities" value="${safe(activity?.city)}" maxlength="100" required></label>
-      <datalist id="assignment-cities">${(citiesByDepartment[activity?.department] ?? []).map(name=>`<option value="${safe(name)}">`).join("")}</datalist>
+      <label>Ciudad<select name="city" required>${cityOptions(activity?.department,activity?.city)}</select></label>
       <label>Tipo de actividad<select name="category" required><option value="">Seleccionar tipo</option>
         ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===activity?.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
       <label>Actividad<input name="title" maxlength="120" value="${safe(activity?.title)}" required></label>
@@ -164,7 +197,7 @@ function assignForm(workers, activity=null) {
       <label data-destination-list hidden>Destinos guardados<select data-assignment-place><option value="">Seleccionar destino</option>${savedPlaces.map(place=>
         `<option value="${place.id}">${safe(place.name)}${place.city?" · "+safe(place.city):""}</option>`).join("")}</select></label>
       <label>Trabajador<select name="worker_id">${workers.map(w=>`<option value="${w.id}" ${w.id===selected?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>
-      <label>Día de visita (hora del Perú)<input type="date" name="due" value="${activity ? calendar.format(new Date(activity.due_utc)) : ""}" required></label>
+      <label>Fecha (hora del Perú)<input type="date" name="due" value="${activity ? calendar.format(new Date(activity.due_utc)) : ""}" required></label>
       ${activity?"":'<label>Cantidad de puntos<input id="assignment-point-count" type="number" min="1" max="20" value="1" required></label><label data-point-picker hidden>Punto a configurar<select id="assignment-point-index" aria-label="Punto a configurar"></select></label>'}
       <input name="lat" type="hidden" value="${activity?.lat ?? ""}">
       <input name="lon" type="hidden" value="${activity?.lon ?? ""}">
@@ -186,7 +219,7 @@ function photoInput(required) {
 function proofForm() {
   return `<form data-form="proof">${photoInput(true)}
     <label>Observación (opcional)<textarea name="note" maxlength="600" rows="3"></textarea></label>
-    <button>Enviar entrega</button></form>`;
+    <div class="evidence-submit"><button>Enviar entrega</button><output data-upload-progress aria-live="polite"></output></div></form>`;
 }
 
 function notesMarkup(notes, supervisorView) {
@@ -273,7 +306,7 @@ async function details(a) {
   return `<section class="panel activity-detail"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
     <p><strong>Destino</strong> ${safe([a.destination,a.city,a.department].filter(Boolean).filter((v,i,list)=>list.indexOf(v)===i).join(" · "))}</p>
     <p>${a.category ? `<strong>Tipo de actividad:</strong> ${safe(categories[a.category])} - `:""}<strong>Responsable:</strong> ${safe(a.worker)}</p>
-    <p><strong>Día de visita</strong> ${calendar.format(new Date(a.due_utc))} (hora del Perú)</p>
+    <p><strong>Fecha</strong> ${calendar.format(new Date(a.due_utc))} (hora del Perú)</p>
     ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · <span id="activity-seen" aria-live="polite">${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</span></p>`:""}
     </section>
     ${oversight && !data.evidence.length ? assignForm(fieldWorkers,a) : ""}
@@ -282,38 +315,79 @@ async function details(a) {
       <div id="activity-proof">${oversight?supervisorProof(data):receipt(data)}</div></section>`;
 }
 
+function selectOptions(values,selected) {
+  return [...new Set(values)].map(value=>`<option value="${safe(value)}" ${value===selected?"selected":""}>${safe(value)}</option>`).join("");
+}
+function cityOptions(department,selected="") {
+  const values=[...(citiesByDepartment[department] ?? [])];
+  if (selected && !values.includes(selected)) values.push(selected);
+  return '<option value="">Seleccionar ciudad</option>'+selectOptions(values,selected);
+}
 function fieldControls(workers) {
+  const filters=listFilters();
+  const rows=listRows();
   return `<section class="panel fields field-filters">
-    <label>Buscar<input id="field-search" type="search" placeholder="Nombre, ciudad, departamento o actividad" value="${safe(fieldFilters.search)}"></label>
-    ${isSupervisor()?`<label>Persona<select id="field-worker"><option value="">Todas las personas</option>
-      ${workers.map(w=>`<option value="${w.id}" ${String(w.id)===fieldFilters.worker?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>`:""}
+    <label>Buscar<input id="field-search" type="search" placeholder="Nombre, ciudad, departamento o actividad" value="${safe(filters.search)}"></label>
+    ${isSupervisor()?`<label>Ejecutivo<select id="field-worker"><option value="">Todos los ejecutivos</option>
+      ${workers.map(w=>`<option value="${w.id}" ${String(w.id)===filters.worker?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>`:""}
     <label>Departamento<select id="field-department"><option value="">Todos los departamentos</option>
-      ${Object.keys(citiesByDepartment).map(name=>`<option ${name===fieldFilters.department?"selected":""}>${safe(name)}</option>`).join("")}</select></label>
+      ${selectOptions(isSupervisor()?Object.keys(citiesByDepartment):locationValues(rows,"department"),filters.department)}</select></label>
     <label>Ciudad<select id="field-city"><option value="">Todas las ciudades</option>
-      ${[...new Set(fieldRows.map(a=>a.city).filter(Boolean))].sort((a,b)=>a.localeCompare(b,"es"))
-        .map(city=>`<option ${city===fieldFilters.city?"selected":""}>${safe(city)}</option>`).join("")}</select></label>
+      ${selectOptions(locationValues(rows,"city",filters.department),filters.city)}</select></label>
     <label>Tipo de actividad<select id="field-category"><option value="">Todos los tipos</option>
-      ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===fieldFilters.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
-    <label>Día de visita<input id="field-day" type="date" value="${safe(fieldFilters.day)}"></label></section>`;
+      ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===filters.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
+    <label>Fecha<input id="field-day" type="date" value="${safe(filters.day)}"></label></section>`;
+}
+
+function updatePlaceFilters() {
+  const filters=listFilters();
+  const rows=listRows();
+  const department=byId("field-department");
+  const city=byId("field-city");
+  if (!department || !city) return;
+  if (!isSupervisor()) {
+    const departments=locationValues(rows,"department");
+    if (!departments.includes(filters.department)) filters.department="";
+    const options='<option value="">Todos los departamentos</option>'+selectOptions(departments,filters.department);
+    if (department.lastOptions!==options && document.activeElement!==department) {
+      department.innerHTML=options;
+      department.lastOptions=options;
+    }
+  }
+  const values=locationValues(rows,"city",filters.department);
+  if (!values.includes(filters.city)) filters.city="";
+  const options='<option value="">Todas las ciudades</option>'+selectOptions(values,filters.city);
+  if (city.lastOptions!==options && document.activeElement!==city) {
+    city.innerHTML=options;
+    city.lastOptions=options;
+  }
+}
+
+function refreshWorkerSelect(select, workers) {
+  if (!select || select===document.activeElement) return;
+  const current=select.value;
+  const initial=select.options[0]?.textContent ?? "Todos";
+  const options=`<option value="">${safe(initial)}</option>`+workers.map(person=>
+    `<option value="${person.id}" ${String(person.id)===current?"selected":""}>${safe(person.name)}</option>`).join("");
+  if (select.lastOptions!==options) {
+    select.innerHTML=options;
+    select.lastOptions=options;
+  }
 }
 
 function paintField() {
-  const terms=searchKey(fieldFilters.search).split(/\s+/).filter(Boolean);
-  const rows=fieldRows.filter(a=>(!fieldFilters.worker || String(a.worker_id)===fieldFilters.worker)
-    && (!fieldFilters.day || calendar.format(new Date(a.due_utc))===fieldFilters.day)
-    && (!fieldFilters.department || searchKey(a.department)===searchKey(fieldFilters.department))
-    && (!fieldFilters.city || a.city===fieldFilters.city)
-    && (!fieldFilters.category || a.category===fieldFilters.category)
-    && terms.every(term=>searchKey([a.title,a.destination,a.worker,a.city,a.department,categories[a.category]].join(" ")).includes(term)));
+  updatePlaceFilters();
+  const filters=listFilters();
+  const rows=newestFirst(listRows().filter(activity=>matchActivity(activity,filters,calendar,categories)));
   const done=rows.filter(a=>["valid","submitted"].includes(a.status)).length;
   const percent=rows.length ? Math.round(100*done/rows.length)+"%" : "—";
   const maxPage=Math.max(0,Math.ceil(rows.length/12)-1);
-  fieldFilters.page=Math.min(fieldFilters.page,maxPage);
-  const offset=fieldFilters.page*12;
+  filters.page=Math.min(filters.page,maxPage);
+  const offset=filters.page*12;
   const page=rows.slice(offset,offset+12);
   const paging=rows.length>12 ? `<div class="actions field-paging"><button class="secondary" data-field-page="-1" ${offset===0?"disabled":""}>Anterior</button>
     <small>Actividades ${offset+1}–${offset+page.length} de ${rows.length}</small>
-    <button class="secondary" data-field-page="1" ${fieldFilters.page===maxPage?"disabled":""}>Siguiente</button></div>`:"";
+    <button class="secondary" data-field-page="1" ${filters.page===maxPage?"disabled":""}>Siguiente</button></div>`:"";
   const target=byId("field-results");
   const markup=`<div class="metrics field-metrics"><div class="metric">Asignadas<strong>${rows.length}</strong></div>
       <div class="metric">${isSupervisor()?"Completadas":"Entregadas"}<strong>${done}</strong></div>
@@ -331,18 +405,17 @@ function paintNotifications(items) {
   if (root.lastMarkup!==markup) { root.innerHTML=markup; root.lastMarkup=markup; }
 }
 
-function auditResults(rows) {
+function auditResults(rows,filters=state) {
   const today = calendar.format(new Date());
   const start = new Date(today + "T12:00:00Z");
   start.setUTCDate(start.getUTCDate() - 6);
   const week = start.toISOString().slice(0, 10);
-  const search = state.search.trim().toLocaleLowerCase("es");
+
   return rows.filter(a => {
     const due = calendar.format(new Date(a.due_utc));
-    return (!state.worker || String(a.worker_id) === state.worker) &&
+    return matchActivity(a,filters,calendar,categories) &&
       (!state.status || a.status === state.status) &&
       (!state.incident || (a.open_incidents > 0) === (state.incident === "open")) &&
-      (!search || `${a.title} ${a.destination} ${a.worker}`.toLocaleLowerCase("es").includes(search)) &&
       (!state.from || due >= state.from) && (!state.to || due <= state.to) &&
       (state.period === "all" || (due <= today && due >= (state.period === "today" ? today : week)));
   });
@@ -368,11 +441,15 @@ function auditControls(workers) {
   return `<section class="panel"><div class="split"><h2>Filtros</h2>
     <button class="secondary" data-clear-filters>Limpiar filtros</button></div>
     <div class="fields">
-    <label>Buscar<input type="search" id="search" placeholder="Actividad, destino o responsable" value="${safe(state.search)}"></label>
-    <label>Trabajador<select id="worker"><option value="">Todos</option>${workerOptions(workers)}</select></label>
+    <label>Buscar<input type="search" id="search" placeholder="Actividad, ciudad, departamento o ejecutivo" value="${safe(state.search)}"></label>
+    <label>Ejecutivo<select id="worker"><option value="">Todos</option>${workerOptions(workers)}</select></label>
+    <label>Departamento<select id="department"><option value="">Todos</option>${selectOptions(Object.keys(citiesByDepartment),state.department)}</select></label>
+    <label>Ciudad<select id="city"><option value="">Todas</option>${selectOptions(locationValues(auditRows,"city",state.department),state.city)}</select></label>
+    <label>Tipo<select id="category">${options([["","Todos"], ...Object.entries(categories)],state.category)}</select></label>
+    <label>Fecha<input type="date" id="day" value="${safe(state.day)}"></label>
     <label>Estado<select id="status">${options([["","Todos"], ...Object.entries(statuses)], state.status)}</select></label>
     <label>Incidencias<select id="incident">${options([["","Todas"],["open","Abiertas"],["none","Sin abiertas"]], state.incident)}</select></label>
-    <label>Día de visita<select id="period">${options([["all","Todas"],["today","Hoy"],["week","Últimos siete días"]], state.period)}</select></label>
+    <label>Período<select id="period">${options([["all","Todas"],["today","Hoy"],["week","Últimos siete días"]], state.period)}</select></label>
     <label>Desde<input type="date" id="from" value="${safe(state.from)}"></label>
     <label>Hasta<input type="date" id="to" value="${safe(state.to)}"></label>
     </div></section>`;
@@ -416,7 +493,7 @@ function auditCharts(rows) {
 function auditTable(rows) {
   if (!rows.length) return '<p class="panel muted">No hay actividades para estos filtros.</p>';
   return `<div class="panel table-scroll"><table><thead><tr><th scope="col">Actividad</th><th scope="col">Responsable</th>
-    <th scope="col">Día de visita</th><th scope="col">Estado</th><th scope="col">Incidencias abiertas</th><th scope="col">Detalle</th>
+    <th scope="col">Fecha</th><th scope="col">Estado</th><th scope="col">Incidencias abiertas</th><th scope="col">Detalle</th>
     </tr></thead><tbody>${rows.map(a => `<tr><th scope="row">${safe(a.title)}<small>${safe(a.destination)}</small></th>
     <td>${safe(a.worker)}</td><td>${calendar.format(new Date(a.due_utc))}</td><td>${badge(a.status)}</td><td>${a.open_incidents}</td>
     <td><button class="secondary" data-open="${a.id}" aria-label="Ver ${safe(a.title)}">Ver</button></td></tr>`
@@ -426,24 +503,40 @@ function auditTable(rows) {
 function cards(rows) {
   return rows.map(a => `<article class="panel split"><div><h3>${safe(a.title)}</h3>
     <p>Destino: ${safe(a.destination)}${a.city ? " · "+safe(a.city) : ""}</p>
-    <small>${a.category ? `${safe(categories[a.category])} - ` : ""}Responsable: ${safe(a.worker)} · Día de visita: ${calendar.format(new Date(a.due_utc))} (hora del Perú)</small></div>
+    <small>${a.category ? `${safe(categories[a.category])} - ` : ""}Responsable: ${safe(a.worker)} · Fecha: ${calendar.format(new Date(a.due_utc))} (hora del Perú)</small></div>
     <div class="actions">${a.open_incidents ? `<span class="badge observed">${a.open_incidents} abierta(s)</span>` : ""}
     ${badge(a.status)}${isSupervisor()? `<span class="badge">${a.opened_at?"Vista":"Aún no vista"}</span>`:""}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
     '<p class="panel muted">No hay actividades para este filtro.</p>';
 }
 
-function paintAuditShifts() {
-  const panel=byId("audit-shifts");
+function paintComparison() {
+  const panel=byId("executive-compare");
   if (!panel) return;
-  const rows=state.worker ? auditShifts.filter(shift=>String(shift.worker_id)===String(state.worker)) : auditShifts;
-  panel.innerHTML=shiftSummary(rows);
+  const filters={...state,worker:""};
+  const rows=auditResults(auditRows,filters);
+  const chosen=key=>auditWorkers.find(person=>String(person.id)===comparison[key]);
+  const left=chosen("left"),right=chosen("right");
+  if (!left || !right) { panel.textContent="Selecciona dos ejecutivos para comparar el mismo período."; return; }
+  const stats=person=>executiveMetrics(rows.filter(row=>row.worker_id===person.id),calendar);
+  const data=[stats(left),stats(right)];
+  const labels=["Asignadas","Con evidencia","Aprobadas","Vistas","Evidencias en fecha"];
+  panel.innerHTML=`<div class="table-scroll"><table><thead><tr><th>Indicador</th><th>${safe(left.name)}</th><th>${safe(right.name)}</th></tr></thead>
+    <tbody>${labels.map((label,i)=>`<tr><th scope="row">${label}</th><td>${data[0][i]}</td><td>${data[1][i]}</td></tr>`).join("")}</tbody></table></div>`;
+}
+
+function comparisonControls() {
+  const selector=(key,label)=>`<label>${label}<select data-compare="${key}"><option value="">Seleccionar</option>
+    ${auditWorkers.map(worker=>`<option value="${worker.id}" ${comparison[key]===String(worker.id)?"selected":""}>${safe(worker.name)}</option>`).join("")}</select></label>`;
+  return `<section class="panel"><h2>Comparar ejecutivos</h2><div class="fields">${selector("left","Ejecutivo A")}${selector("right","Ejecutivo B")}</div><div id="executive-compare"></div></section>`;
 }
 
 function paintAudit() {
-  paintAuditShifts();
-  const visible = auditResults(auditRows);
+  paintComparison();
+  const visible = newestFirst(auditResults(auditRows));
   const panel = byId("audit-results");
-  const markup = metrics(visible) + auditCharts(visible) + `<h2>Actividades (${visible.length})</h2>` + auditTable(visible);
+  const summary=executiveMetrics(visible,calendar);
+  const signals=`<section class="panel"><h2>Seguimiento de entregas</h2><p>${summary[3]} vistas · ${summary[1]} con evidencia · ${summary[4]} de evidencias en fecha</p></section>`;
+  const markup = metrics(visible) + signals + auditCharts(visible) + `<h2>Actividades (${visible.length})</h2>` + auditTable(visible);
   if (panel.lastMarkup !== markup) {
     panel.innerHTML = markup;
     panel.lastMarkup = markup;
@@ -511,7 +604,7 @@ async function render() {
     if (proof) proof.lastMarkup=proof.innerHTML;
     return;
   }
-  const workers = isSupervisor() && state.tab !== "ServiceProof" ? await api("/api/workers") : [];
+  const workers = isSupervisor() ? await api("/api/workers") : [];
   if (state.tab === "Jornadas") {
     const data = await api("/api/shifts");
     shiftRows = data.shifts;
@@ -527,21 +620,12 @@ async function render() {
   }
   if (state.tab === "AuditTrack") {
     auditRows = rows;
+    auditWorkers=workers;
     content.innerHTML = auditControls(workers) + '<p id="audit-sync" class="muted">Actualización automática cada 3 segundos.</p><div id="audit-results"></div>';
     content.insertAdjacentHTML("beforeend", '<details id="power-bi" class="panel"><summary>Informe de Power BI</summary><p><a class="button secondary" href="/reportes/FieldTrack360-PowerBI.zip" download>Descargar proyecto de Power BI</a></p><div id="power-bi-content"><button type="button" data-power-bi>Mostrar informe</button></div></details>');
     paintAudit();
-    try {
-      const data = await api("/api/shifts");
-      content.insertAdjacentHTML("beforeend", '<section class="panel"><h2>Jornadas de reparto</h2><div id="audit-shifts"></div>' + '<button class="secondary" data-tab="Jornadas">Ver jornadas</button></section>');
-      auditShifts=data.shifts;
-      paintAuditShifts();
-    } catch (error) {
-      if (!error.outdatedServer) throw error;
-      const message = document.createElement("p");
-      message.className = "panel muted";
-      message.textContent = error.message;
-      content.append(message);
-    }
+    content.insertAdjacentHTML("beforeend",comparisonControls());
+    paintComparison();
     return;
   }
   if (state.tab === "FieldTrack") {
@@ -551,11 +635,14 @@ async function render() {
     content.innerHTML=fieldControls(workers)+`<div class="field-layout"><div>
       ${isSupervisor()?assignForm(workers):""}<div id="field-results"></div></div>
       ${isSupervisor()?'<aside class="panel field-notifications" id="field-notifications"></aside>':""}</div>`;
+    restoreAssignment();
     paintField();
     if (isSupervisor()) paintNotifications(await api("/api/activity-notifications"));
     return;
   }
-  content.innerHTML=cards(rows);
+  evidenceRows=rows.filter(row=>row.evidence_utc || !isSupervisor());
+  content.innerHTML=fieldControls(workers)+'<div id="field-results"></div>';
+  paintField();
 }
 
 async function refreshVisible() {
@@ -609,11 +696,36 @@ async function refreshVisible() {
       shiftTime=data.server_time;
       paintShifts();
     } else {
-      const [rows,items,shiftsData]=await Promise.all([api("/api/activities"),field && isSupervisor() ? api("/api/activity-notifications") : [],
-        audit && byId("audit-shifts") ? api("/api/shifts") : null]);
+      const getWorkers=isSupervisor() && Date.now()>=nextWorkerRefresh;
+      if (getWorkers) nextWorkerRefresh=Date.now()+8000;
+      const [rows,items,people]=await Promise.all([api("/api/activities"),field && isSupervisor() && state.tab==="FieldTrack" ? api("/api/activity-notifications") : [],
+        getWorkers ? api("/api/workers").catch(()=>null) : null]);
       if (state.user!==user || busy || !(audit || field).isConnected) return;
-      if (audit) { auditRows=rows; if (shiftsData) auditShifts=shiftsData.shifts; paintAudit(); }
-      else { fieldRows=rows; paintField(); paintNotifications(items); }
+      if (people) {
+        if (audit) {
+          auditWorkers=people;
+          refreshWorkerSelect(byId("worker"),people);
+          content.querySelectorAll("[data-compare]").forEach(select=>refreshWorkerSelect(select,people));
+        } else {
+          fieldWorkers=people;
+          refreshWorkerSelect(byId("field-worker"),people);
+        }
+      }
+      if (audit) {
+        auditRows=rows;
+        const city=byId("city");
+        const options='<option value="">Todas</option>'+selectOptions(locationValues(rows,"city",state.department),state.city);
+        if (city && city.lastOptions!==options && document.activeElement!==city) {
+          city.innerHTML=options;
+          city.lastOptions=options;
+        }
+        paintAudit();
+      }
+      else {
+        if (state.tab==="ServiceProof") evidenceRows=rows.filter(row=>row.evidence_utc || !isSupervisor());
+        else fieldRows=rows;
+        paintField(); paintNotifications(items);
+      }
     }
   } catch {
     if (proof?.isConnected) proof.textContent="Conexión interrumpida. Reintentando…";
@@ -626,9 +738,9 @@ document.addEventListener("visibilitychange", refreshVisible);
 function pickDestination(form,place) {
   if (place.department && Object.hasOwn(citiesByDepartment,place.department)) {
     form.elements.department.value=place.department;
-    byId("assignment-cities").innerHTML=citiesByDepartment[place.department].map(name=>`<option value="${safe(name)}">`).join("");
+    form.elements.city.innerHTML=cityOptions(place.department,place.city);
   }
-  if (place.city) form.elements.city.value=place.city;
+  if (place.city) form.elements.city.innerHTML=cityOptions(form.elements.department.value,place.city);
   Object.assign(form.elements.destination,{value:place.name});
   form.elements.lat.value=place.lat;
   form.elements.lon.value=place.lon;
@@ -701,6 +813,31 @@ function switchAssignmentPoint(form,index,requestedCount) {
   form.querySelector("[data-destination-status]").textContent=form.elements.lat.value?"Destino marcado.":"Marca el destino en el mapa.";
 }
 
+function rememberAssignment() {
+  const form=content.querySelector('form[data-form="assign"]');
+  if (!form) return;
+  const draft=assignmentPoints(form);
+  draft.points[draft.index]=collectPoint(form);
+  assignmentDraft={values:Object.fromEntries(new FormData(form)),index:draft.index,
+    points:draft.points.map(point=>({...point})),open:form.closest("details").open,
+    mapped:!byId("assignment-map").hidden};
+}
+function restoreAssignment() {
+  const form=content.querySelector('form[data-form="assign"]');
+  if (!form || !assignmentDraft) return;
+  const draft=assignmentDraft;
+  const {department,city}=draft.values;
+  form.elements.department.value=department;
+  form.elements.city.innerHTML=cityOptions(department,city);
+  for (const name of ["title","category","worker_id","due"]) form.elements[name].value=draft.values[name] ?? "";
+  for (const name of pointFields) form.elements[name].value=draft.points[draft.index][name];
+  pointDrafts.set(form,{index:draft.index,points:draft.points.map(point=>({...point}))});
+  byId("assignment-point-count").value=draft.points.length;
+  form.closest("details").open=draft.open;
+  switchAssignmentPoint(form,draft.index);
+  if (draft.open && draft.mapped) openAssignmentMap(form);
+}
+
 function chooseSavedDestination(name) {
   return new Promise(resolve=>{
     const dialog=document.createElement("dialog");
@@ -727,7 +864,7 @@ function openAssignmentMap(form) {
   if (!container.hidden) return;
   container.hidden = false;
   status.textContent = "Haz clic para marcar el destino. El círculo muestra el radio de validación.";
-  const map = leaflet.map(container, { doubleClickZoom: false, scrollWheelZoom: false })
+  const map = leaflet.map(container, { doubleClickZoom: false, scrollWheelZoom: true })
     .setView([-16.3989, -71.5369], 14);
   const tiles = leaflet.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
@@ -810,7 +947,8 @@ byId("workspace").onclick = event => {
   if (button.hasAttribute("data-map")) {
     openAssignmentMap(button.form);
   } else if (button.dataset.fieldPage) {
-    fieldFilters.page=Math.max(0,fieldFilters.page+Number(button.dataset.fieldPage));
+    const filters=listFilters();
+    filters.page=Math.max(0,filters.page+Number(button.dataset.fieldPage));
     paintField();
     byId("field-results").scrollIntoView({block:"nearest"});
   } else if (button.dataset.notification) {
@@ -867,6 +1005,7 @@ byId("workspace").onclick = event => {
       await render();
     }, button);
   } else if (button.dataset.tab || button.dataset.open || button.hasAttribute("data-back")) {
+    rememberAssignment();
     run(async () => {
       if (button.dataset.tab) state.tab = button.dataset.tab;
       if (button.hasAttribute("data-back") && detailBack) state.tab = detailBack;
@@ -889,8 +1028,10 @@ async function refreshProof() {
 function updateFieldFilter(event) {
   const key=event.target.id.replace("field-","");
   if (!event.target.id.startsWith("field-") || !Object.hasOwn(fieldFilters,key)) return false;
-  fieldFilters[key]=event.target.value;
-  fieldFilters.page=0;
+  const filters=listFilters();
+  filters[key]=event.target.value;
+  if (key==="department") filters.city="";
+  filters.page=0;
   paintField();
   return true;
 }
@@ -898,9 +1039,18 @@ function updateAuditFilter(event) {
   const key = event.target.id;
   if (!Object.hasOwn(auditFilters, key) || !byId("audit-results")) return;
   state[key] = event.target.value;
+  if (key==="department") {
+    state.city="";
+    byId("city").innerHTML='<option value="">Todas</option>'+selectOptions(locationValues(auditRows,"city",state.department),"");
+  }
   paintAudit();
 }
 content.onchange = event => {
+  if (event.target.dataset.compare) {
+    comparison[event.target.dataset.compare]=event.target.value;
+    paintComparison();
+    return;
+  }
   if (event.target.id==="assignment-point-count" || event.target.id==="assignment-point-index") {
     if (!event.target.validity.valid) return;
     const form=event.target.form;
@@ -919,8 +1069,7 @@ content.onchange = event => {
   if (event.target.name==="department" && ["assign","edit"].includes(event.target.form?.dataset.form)) {
     const form=event.target.form;
     form.elements.city.value="";
-    byId("assignment-cities").innerHTML=(citiesByDepartment[event.target.value] ?? [])
-      .map(name=>`<option value="${safe(name)}">`).join("");
+    form.elements.city.innerHTML=cityOptions(event.target.value);
     openAssignmentMap(form);
     form.dispatchEvent(new Event("destination-region"));
     return;
@@ -1017,7 +1166,7 @@ content.onsubmit = event => {
           if (editing) await api(path+"/edit",payloads[0]);
           else {
             while (true) {
-              try { await api("/api/activities/batch",payloads); break; }
+              try { await api("/api/activities/batch",payloads); assignmentDraft=null; break; }
               catch(error) {
                 if (error.detail?.code!=="destination_exists") throw error;
                 const item=payloads[error.detail.point_index];
@@ -1031,8 +1180,8 @@ content.onsubmit = event => {
         break;
       case "proof":
       case "evidence-note": {
-        const original=await api(path+(form.dataset.form==="proof"?"/evidence":"/evidence-notes"),data);
-        const updated=await api(path);
+        const original=await uploadEvidence(path+(form.dataset.form==="proof"?"/evidence":"/evidence-notes"),data,form.querySelector("[data-upload-progress]"));
+        const updated=original.receipt?{evidence:[original.receipt]}:await api(path);
         byId("activity-proof").innerHTML=receipt(updated);
         notice(original.received ? "Entrega registrada." : "Cambios guardados.");
         return;

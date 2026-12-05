@@ -43,7 +43,7 @@ def start_shift(shift_id: int, user=Depends(worker)):
         if shift["finished_at"]:
             raise HTTPException(409, "La jornada ya está cerrada.")
         day = datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()
-        if not shift["started_at"] and day != datetime.now(PERU).date():
+        if (shift["field_day"] or not shift["started_at"]) and day != datetime.now(PERU).date():
             raise HTTPException(409, f"La jornada está programada para el {day:%d/%m/%Y} (hora del Perú).")
     return start(shift_id, user) | {"server_ms":int(datetime.now().timestamp()*1000)}
 

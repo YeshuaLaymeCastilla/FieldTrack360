@@ -60,8 +60,9 @@ def inspect_photo(raw):
                     if key != "embedded_gps"}
         metadata["embedded_gps"] = fields["embedded_gps"]
         metadata["gps"] = gps
-        preview = ImageOps.exif_transpose(photo).convert("RGB")
-        preview.thumbnail((1600, 1600))
+        photo.draft("RGB",(1600,1600))
+        photo.thumbnail((1600,1600),reducing_gap=2)
+        preview=ImageOps.exif_transpose(photo).convert("RGB")
         clean = BytesIO()
         preview.save(clean, "JPEG", quality=88)
         return metadata, clean.getvalue()
@@ -165,7 +166,8 @@ def submit(
         if flags:
             db.execute("INSERT INTO incidents(evidence_id) VALUES (?)", (evidence_id,))
         event(db, activity_id, user["id"], "evidence", "Evidencia registrada. " + " ".join(flags))
-    return {"id":evidence_id,"received":True}
+        receipt=dict(db.execute("SELECT id,note,created_at FROM evidence WHERE id=?",(evidence_id,)).fetchone())
+    return {"id":evidence_id,"received":True,"receipt":receipt|{"notes":[]}}
 
 
 def read_photo(upload):

@@ -169,6 +169,11 @@ def prepare_for_activity(activity_id: int, user=Depends(current_user)):
     now=datetime.now(PERU_TIME)
     with connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        db.execute("""
+            UPDATE work_shifts SET finished_at=planned_end
+            WHERE worker_id=? AND field_day=1 AND started_at IS NOT NULL AND finished_at IS NULL
+            AND planned_end<=? AND started_at<=planned_end
+        """,(user["id"],utc(now)))
         activity=activity_for(db,activity_id,user)
         if db.execute("SELECT 1 FROM evidence WHERE activity_id=?",(activity_id,)).fetchone():
             raise HTTPException(409,"La actividad ya tiene evidencia.")

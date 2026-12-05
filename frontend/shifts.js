@@ -91,7 +91,7 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
     const peruDate = new Date(Date.parse(shift.planned_start) - 5 * 3600000);
     peruDate.setUTCDate(peruDate.getUTCDate() + 1);
     const earliest = peruDate.toISOString().slice(0, 10) + "T00:00";
-    const controls = !supervisor && !shift.finished_at ? (active ? closureForm(shift, missing, escape) :
+    const controls = !supervisor && !shift.finished_at ? (active ? (android ? "" : closureForm(shift, missing, escape)) :
       shift.activities.length===1 ? `<button data-start-activity="${shift.activities[0].id}">Comenzar ruta</button>` :
       '<p>Selecciona la actividad que vas a iniciar.</p>' ) : "";
     const localDate=new Date(Date.parse(shift.planned_start)-5*3600000).toISOString().slice(0,16);
@@ -101,11 +101,11 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
       <label>Salida programada (hora del Perú)<input name="start" type="datetime-local" value="${localDate}" required></label>
       <label>Horas de jornada<input name="hours" type="number" step="any" min=".5" max="24" value="${hours}" required></label>
       <button>Guardar horario</button></form></details>`:"";
-    const alert = active && !shift.field_day && missing.length ? `<p role="status" class="shift-warning" data-shift-deadline="${shift.planned_end}" ${now <= shift.planned_end ? "hidden" : ""}>
+    const alert = active && !android && !shift.field_day && missing.length ? `<p role="status" class="shift-warning" data-shift-deadline="${shift.planned_end}" ${now <= shift.planned_end ? "hidden" : ""}>
       Venció el plazo de la jornada. Quedan ${missing.length} entregas sin completar. Documenta qué pasó antes de cerrar.</p>` : "";
     const timeline = shift.activities.map(activity => `<li class="${activity.previous_start || activity.next_start ? "carried-stop" : ""}">
       <div class="split"><strong>${escape(activity.title)}</strong>${badge(activity.status)}</div>
-      <small>${escape(activity.destination)} · Día de visita ${day.format(new Date(activity.due_utc))} · Evidencia ${time(activity.evidence_utc)}</small>
+      <small>${escape(activity.destination)} · Fecha ${day.format(new Date(activity.due_utc))} · Evidencia ${time(activity.evidence_utc)}</small>
       ${activity.previous_start ? `<p class="carry-label">Viene de la jornada del ${time(activity.previous_start)}. ${escape(activity.previous_coordination)}</p>` : ""}
       ${activity.reason ? `<p class="shift-reason"><strong>${escape(activity.category)}</strong> · ${escape(activity.reason)}
         ${activity.has_photo ? `<a href="/api/shifts/${shift.id}/exceptions/${activity.id}/photo" target="_blank" rel="noopener">Ver foto</a>` : ""}</p>` : ""}

@@ -273,3 +273,13 @@ button.decision-modify{background:#ab2c3e;color:white}
 .capture-timing dd{margin:4px 0;font-weight:650}
 .shift-card .shift-progress{color:var(--ink)}
 [data-point-picker]{min-width:0}
+
+[data-upload-progress]:empty{display:none}
+[data-upload-progress]{color:var(--ink);font-size:.9rem}
+.history-filters{margin-top:.65rem}
+#executive-compare td{font-variant-numeric:tabular-nums}
+@media(max-width:680px){.activity-detail p{overflow-wrap:anywhere}}
+
+@media(max-width:680px) {
+  .evidence-submit{position:sticky;bottom:0;display:grid;gap:6px;padding:8px 0;background:var(--surface);z-index:2}
+}

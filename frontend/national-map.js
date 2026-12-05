@@ -1,3 +1,4 @@
+import {locationValues} from "./activity-query.js";
 let mapAudio;
 export function prepareMapAudio() {
   const Engine=window.AudioContext ?? window.webkitAudioContext;
@@ -62,9 +63,15 @@ function style() {
     layer("places-dot","pois","circle",{"circle-radius":3,"circle-color":"#71c0ed"},{minzoom:14}),
     label("places","pois",11,{minzoom:14,layout:{"text-offset":[0,0.9],"text-anchor":"top"}}),
     {id:"fences",source:"tracking",type:"fill",filter:["==",["get","kind"],"fence"],
-      paint:{"fill-color":"#41b4ff","fill-opacity":.15,"fill-outline-color":"#81d0ff"}},
+      paint:{"fill-color":"#41b4ff","fill-opacity":.21,"fill-outline-color":"#81d0ff"}},
+    {id:"fence-outline",source:"tracking",type:"line",filter:["==",["get","kind"],"fence"],
+      minzoom:13,paint:{"line-width":1.8,"line-color":"#a0dfff"}},
+    {id:"trace-outline",source:"tracking",type:"line",filter:["==",["get","kind"],"route"],
+      layout:{"line-cap":"round","line-join":"round"},
+      paint:{"line-width":["interpolate",["linear"],["zoom"],6,3,15,7],"line-color":"#0b1425","line-opacity":.9}},
     {id:"trace",source:"tracking",type:"line",filter:["==",["get","kind"],"route"],
-      paint:{"line-width":4,"line-color":["get","color"]}},
+      layout:{"line-cap":"round","line-join":"round"},
+      paint:{"line-width":["interpolate",["linear"],["zoom"],6,1.75,15,4.5],"line-color":["get","color"]}},
     {id:"readings",source:"tracking",type:"circle",filter:["==",["get","kind"],"reading"],
       minzoom:12,paint:{"circle-radius":2.25,"circle-color":["get","color"]}},
     {id:"current",source:"tracking",type:"circle",filter:["==",["get","kind"],"latest"],
@@ -90,17 +97,23 @@ function featuresFor(routes,fences,trailSegments) {
   for (const route of routes) {
     const points=route.points || [];
     const color=colour(route.worker_id ?? route.id);
-    const segments=trailSegments(points);
+    const runs=[];
+    for (const point of points) {
+      const last=runs.at(-1);
+      if (!last || last[0].shift_id!==point.shift_id) runs.push([]);
+      runs.at(-1).push(point);
+    }
+    const segments=runs.flatMap(trailSegments);
     for (const segment of segments) {
       if (segment.length>1) features.push(feature("LineString",segment.map(coords),{color,kind:"route"}));
       for (const point of segment) features.push(feature("Point",coords(point),{color,kind:"reading"}));
     }
     const usable=segments.at(-1)?.at(-1) ?? points.at(-1);
-    if (usable) features.push(feature("Point",coords(usable),{color,kind:"latest"}));
+    if (usable) features.push(feature("Point",coords(usable),{color,kind:"latest",name:route.name,accuracy:usable.accuracy,captured_at_ms:usable.captured_at_ms}));
   }
   for (const [index,fence] of fences.entries()) {
     features.push(feature("Polygon",[polygon(fence)],{kind:"fence"}));
-    features.push(feature("Point",coords(fence),{kind:"spot",name:`${index+1}. ${fence.name}`}));
+    features.push(feature("Point",coords(fence),{kind:"spot",name:`${index+1}. ${fence.name} · ${fence.radius} m`}));
   }
   return collection(features);
 }
@@ -152,6 +165,11 @@ export async function openNational(content,api,safe,trailSegments) {
       <div><h3>Historial y paradas</h3><div class="actions"><label>Fecha<input id="national-day" type="date"></label>
        <button type="button" class="secondary" id="national-yesterday">Ayer</button>
        <button type="button" class="secondary" id="national-history">Ver jornadas</button></div>
+       <div class="fields history-filters">
+         <label>Ejecutivo<select id="history-worker"><option value="">Todos</option></select></label>
+         <label>Departamento<select id="history-department"><option value="">Todos</option></select></label>
+         <label>Ciudad<select id="history-city"><option value="">Todas</option></select></label>
+       </div>
        <div id="national-recorded-days" class="actions"></div>
        <div id="national-jobs"></div><div id="national-places"></div>
       </div>
@@ -220,8 +238,15 @@ export async function openNational(content,api,safe,trailSegments) {
   map.on("load",mapData);
   map.on("click",event=>{
     if (!map.getLayer("places")) return;
-    const selectedFeature=map.queryRenderedFeatures(event.point,{layers:["places","places-dot","cities","streets"]})[0];
-    const name=selectedFeature?.properties?.name || "";
+    const hits=map.queryRenderedFeatures(event.point,{layers:["spots","current","places","places-dot","cities","streets"]});
+    const selectedFeature=hits.find(item=>item.layer.id==="spots" || item.layer.id==="current") ?? hits[0];
+    const properties=selectedFeature?.properties;
+    const name=properties?.name ?? "";
+    if (selectedFeature?.layer.id==="current" && properties.captured_at_ms) {
+      new maplibregl.Popup().setLngLat(event.lngLat)
+        .setText(`${name} · ${visitTime(Number(properties.captured_at_ms))} · ±${Math.round(properties.accuracy)} m`).addTo(map);
+      return;
+    }
     if (name) new maplibregl.Popup().setLngLat(event.lngLat).setText(name).addTo(map);
   });
   const controls = {
@@ -344,6 +369,22 @@ export async function openNational(content,api,safe,trailSegments) {
     fit();
   }
   get("national-live").onclick=resetLive;
+  let trackedLocations=[];
+  function cityHistoryOptions() {
+    const field=get("history-city");
+    const previous=field.value;
+    const values=locationValues(trackedLocations,"city",get("history-department").value);
+    field.innerHTML='<option value="">Todas</option>'+values.map(name=>`<option value="${safe(name)}">${safe(name)}</option>`).join("");
+    if (values.includes(previous)) field.value=previous;
+  }
+  Promise.all([api("/api/workers"),api("/api/activities")]).then(([workers,items])=>{
+    if (!el.isConnected) return;
+    trackedLocations=items;
+    get("history-worker").innerHTML='<option value="">Todos</option>'+workers.map(person=>`<option value="${person.id}">${safe(person.name)}</option>`).join("");
+    get("history-department").innerHTML='<option value="">Todos</option>'+locationValues(items,"department").map(name=>`<option value="${safe(name)}">${safe(name)}</option>`).join("");
+    cityHistoryOptions();
+  }).catch(error=>{ if (el.isConnected) notice.textContent=error.message; });
+
   async function browseHistory() {
     const sequence=++historyRequest;
     const wanted=day.value;
@@ -352,7 +393,12 @@ export async function openNational(content,api,safe,trailSegments) {
     selected=null;
     await details(null);
     try {
-      const [jobs,days]=await Promise.all([api(`/api/route-history?day=${wanted}`),api("/api/route-history/days")]);
+      const params=new URLSearchParams({day:wanted});
+      for (const [name,key] of [["worker_id","worker"],["department","department"],["city","city"]]) {
+        const value=get("history-"+key).value;
+        if (value) params.set(name,value);
+      }
+      const [jobs,days]=await Promise.all([api("/api/route-history?"+params),api("/api/route-history/days")]);
       if (sequence!==historyRequest || !el.isConnected) return;
       get("national-recorded-days").innerHTML=days.slice(0,10).map(info=>
         `<button type="button" class="secondary" data-recorded-day="${safe(info.day)}" aria-pressed="${info.day===wanted}">${safe(info.day)} · ${info.shifts}</button>`).join("");
@@ -387,6 +433,9 @@ export async function openNational(content,api,safe,trailSegments) {
     catch(error) { notice.textContent=error.message; }
   };
   day.onchange=browseHistory;
+  get("history-worker").onchange=browseHistory;
+  get("history-city").onchange=browseHistory;
+  get("history-department").onchange=()=>{cityHistoryOptions();browseHistory();};
   get("national-workers").onclick=async event=>{
     const button=event.target.closest("[data-worker]");
     if (!button) return;

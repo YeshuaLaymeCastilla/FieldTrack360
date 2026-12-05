@@ -64,7 +64,7 @@ def activities(user=Depends(current_user)):
             SELECT r.*,a.lat,a.lon,a.radius,a.city,a.department,a.category,v.opened_at
             FROM activity_report r JOIN activities a ON a.id=r.id
             LEFT JOIN activity_views v ON v.activity_id=a.id AND v.worker_id=a.worker_id
-            WHERE (?='supervisor' OR a.worker_id=?) ORDER BY r.due_utc,r.id
+            WHERE (?='supervisor' OR a.worker_id=?) ORDER BY r.due_utc DESC,a.created_at DESC,r.id DESC
         """, (user["role"], user["id"]))]
     if user["role"] == "worker":
         for row in rows:
@@ -83,7 +83,9 @@ def select_destination(db,body):
         SELECT lat,lon FROM activities WHERE catalog_destination=1 AND destination=? COLLATE NOCASE
         AND city=? COLLATE NOCASE AND department=? COLLATE NOCASE LIMIT 1
     """,names+names).fetchone()
-    if match and body.catalog_choice is None:
+    if match and body.catalog_choice is None and (
+        abs(match["lat"]-body.lat)>0.0000001 or abs(match["lon"]-body.lon)>0.0000001
+    ):
         raise HTTPException(409,{"code":"destination_exists",
             "message":"Este destino ya está guardado para la ciudad seleccionada.",
             "lat":match["lat"],"lon":match["lon"]})
