@@ -4,6 +4,7 @@ import math
 import sqlite3
 import time
 from io import BytesIO
+from datetime import datetime, timedelta, timezone
 
 from fastapi import APIRouter, Cookie, Depends, Form, HTTPException, Response, UploadFile
 from PIL import Image, ImageOps
@@ -48,8 +49,10 @@ def inspect_photo(raw):
             raise ValueError("Imagen demasiado grande.")
         exif = photo.getexif()
         gps = exif_coordinates(exif.get_ifd(34853))
+        extra=exif.get_ifd(34665)
         fields = {
-            "captured_at": exif.get_ifd(34665).get(36867) or exif.get(306),
+            "captured_at": extra.get(36867) or exif.get(306),
+            "capture_offset": extra.get(36881) or extra.get(36880) or "",
             "camera": exif.get(272),
             "embedded_gps": gps is not None,
         }
@@ -62,6 +65,45 @@ def inspect_photo(raw):
         clean = BytesIO()
         preview.save(clean, "JPEG", quality=88)
         return metadata, clean.getvalue()
+
+
+def capture_timing(db,activity_id,meta):
+    from .route_history import activity_fences, attributed_visits
+    raw_time=meta.get("captured_at")
+    capture=None
+    if raw_time:
+        try:
+            capture=datetime.strptime(raw_time,"%Y:%m:%d %H:%M:%S")
+            zone=timezone(timedelta(hours=-5))
+            offset=meta.get("capture_offset")
+            if isinstance(offset,str) and len(offset)==6 and offset[0] in "+-" and offset[3]==":":
+                try:
+                    minutes=int(offset[1:3])*60+int(offset[4:6])
+                    zone=timezone(timedelta(minutes=minutes if offset[0]=="+" else -minutes))
+                except ValueError:
+                    pass
+            capture=capture.replace(tzinfo=zone)
+        except ValueError:
+            pass
+    if capture:
+        meta["capture_utc"]=capture.isoformat()
+    link=db.execute("SELECT shift_id FROM work_shift_activities WHERE activity_id=?",(activity_id,)).fetchone()
+    if not link:
+        return
+    shift=link["shift_id"]
+    fence=next((row for row in activity_fences(db,shift) if row["id"]==activity_id),None)
+    if not fence:
+        return
+    readings=db.execute("""
+        SELECT captured_at_ms,lat,lon,accuracy FROM gps_history
+        WHERE shift_id=? AND captured_at_ms>=? ORDER BY captured_at_ms
+    """,(shift,fence["created_at_ms"])).fetchall()
+    limit=int(capture.timestamp()*1000) if capture else int(time.time()*1000)
+    relevant=[visit for visit in attributed_visits(fence,readings) if visit["entry_at"]<=limit]
+    if relevant:
+        meta["arrival_at_ms"]=relevant[-1]["entry_at"]
+        if capture:
+            meta["seconds_from_arrival"]=(limit-meta["arrival_at_ms"])//1000
 
 
 @router.post("/activities/{activity_id}/evidence", status_code=201)
@@ -105,6 +147,7 @@ def submit(
         point = image_location or phone
         metadata["location_source"] = "photo" if image_location else "phone" if phone else "unavailable"
         metadata["phone_position"] = list(phone) if phone else None
+        capture_timing(db,activity_id,metadata)
         lat,lon = point or target
         distance = distance_m(lat,lon,*target) if point else -1
         status = "observed" if flags else "valid"

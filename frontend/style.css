@@ -268,3 +268,8 @@ button.decision-modify{background:#ab2c3e;color:white}
 .company-brand img{filter:drop-shadow(0 0 1px #ffdce4) drop-shadow(0 0 2px #ffdce4)}
 
 .tracking-warning{color:#ffe3a8;font-weight:650}
+
+.capture-timing{display:flex;gap:14px;flex-wrap:wrap}
+.capture-timing dd{margin:4px 0;font-weight:650}
+.shift-card .shift-progress{color:var(--ink)}
+[data-point-picker]{min-width:0}

@@ -78,6 +78,7 @@ function rescheduleForm(shift, activity, minimum) {
 
 export function shiftCards(shifts, now, supervisor, date, escape, badge, android = false) {
   const time = value => value ? date(value) : "—";
+  const day=new Intl.DateTimeFormat("es-PE",{dateStyle:"short",timeZone:"America/Lima"});
   return shifts.map(shift => {
     const active = shift.started_at && !shift.finished_at;
     const actual = shift.started_at ? clockSpan(Date.parse(shift.finished_at || now) - Date.parse(shift.started_at)) : "—";
@@ -104,7 +105,7 @@ export function shiftCards(shifts, now, supervisor, date, escape, badge, android
       Venció el plazo de la jornada. Quedan ${missing.length} entregas sin completar. Documenta qué pasó antes de cerrar.</p>` : "";
     const timeline = shift.activities.map(activity => `<li class="${activity.previous_start || activity.next_start ? "carried-stop" : ""}">
       <div class="split"><strong>${escape(activity.title)}</strong>${badge(activity.status)}</div>
-      <small>${escape(activity.destination)} · Fecha límite ${time(activity.due_utc)} · Evidencia ${time(activity.evidence_utc)}</small>
+      <small>${escape(activity.destination)} · Día de visita ${day.format(new Date(activity.due_utc))} · Evidencia ${time(activity.evidence_utc)}</small>
       ${activity.previous_start ? `<p class="carry-label">Viene de la jornada del ${time(activity.previous_start)}. ${escape(activity.previous_coordination)}</p>` : ""}
       ${activity.reason ? `<p class="shift-reason"><strong>${escape(activity.category)}</strong> · ${escape(activity.reason)}
         ${activity.has_photo ? `<a href="/api/shifts/${shift.id}/exceptions/${activity.id}/photo" target="_blank" rel="noopener">Ver foto</a>` : ""}</p>` : ""}

@@ -1,3 +1,17 @@
+let mapAudio;
+export function prepareMapAudio() {
+  const Engine=window.AudioContext ?? window.webkitAudioContext;
+  if (!Engine) return;
+  try {
+    mapAudio ??= new Engine();
+    mapAudio.resume().catch(()=>{});
+  } catch { /* Audio remains available after a subsequent gesture. */ }
+}
+function takeMapAudio() {
+  const audio=mapAudio;
+  mapAudio=null;
+  return audio;
+}
 const visitTime = value => new Intl.DateTimeFormat("es-PE",{timeZone:"America/Lima",dateStyle:"short",timeStyle:"medium"}).format(new Date(value));
 const PERU = [[-81.6,-18.7],[-68.4,.2]];
 const colours = ["#4de5c3","#6faaff","#ffc76b","#e994fd","#f48e9d","#bbec80"];
@@ -243,13 +257,6 @@ export async function openNational(content,api,safe,trailSegments) {
   let soundEnabled=false;
   let firstSnapshot=true;
   const heard=new Map();
-  const soundControl=document.createElement("button");
-  soundControl.type="button";
-  soundControl.className="secondary";
-  soundControl.textContent="Activar sonido del mapa";
-  soundControl.setAttribute("aria-pressed","false");
-  get("national-clear").after(soundControl);
-
   function playCrossing(kind,delay=0) {
     if (audio?.state!=="running" || document.hidden || !el.isConnected) return;
     const frequencies=kind==="exit" ? [830,620] : [690,1040];
@@ -268,26 +275,18 @@ export async function openNational(content,api,safe,trailSegments) {
     });
   }
 
-  soundControl.onclick=async()=>{
-    if (soundEnabled) {
-      soundEnabled=false;
-      soundControl.textContent="Activar sonido del mapa";
-    } else {
-      try {
-        const AudioEngine=window.AudioContext ?? window.webkitAudioContext;
-        audio ??= new AudioEngine();
-        await audio.resume();
-        soundEnabled=audio.state==="running";
-        if (soundEnabled) {
-          soundControl.textContent="Silenciar sonido del mapa";
-          playCrossing("entry");
-        } else notice.textContent="El navegador mantiene el audio bloqueado.";
-      } catch {
-        notice.textContent="El navegador no pudo iniciar el audio.";
-      }
-    }
-    soundControl.setAttribute("aria-pressed",String(soundEnabled));
-  };
+  function openAudio() {
+    if (audio?.state==="running") return;
+    try {
+      const AudioEngine=window.AudioContext ?? window.webkitAudioContext;
+      audio ??= new AudioEngine();
+      audio.resume().then(()=>{soundEnabled=audio.state==="running";}).catch(()=>{});
+    } catch { /* This browser has no Web Audio support. */ }
+  }
+  audio=takeMapAudio();
+  openAudio();
+  content.addEventListener("pointerdown",openAudio);
+  content.addEventListener("keydown",openAudio);
 
   function paintParadas() {
     const area=get("national-places");
@@ -314,7 +313,7 @@ export async function openNational(content,api,safe,trailSegments) {
       gps_disabled:"GPS desactivado",gps_enabled:"GPS activado",mocked:"Android detectó ubicación simulada",
       gps_jump:"Salto de ubicación descartado",bad_clock:"Hora de captura fuera de rango"};
     const timeline=(archive?.incidents ?? []).map(event=>`<li>${visitTime(event.at*1000)} · ${safe(labels[event.kind] ?? event.kind)}</li>`).join("");
-    const history=timeline ? '<h4>Historial de conexión</h4><ul>'+timeline+'</ul>' : '';
+    const history=timeline ? '<details><summary>Historial de conexión</summary><ul>'+timeline+'</ul></details>' : '';
     area.innerHTML=(stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "")+history;
   }
 
@@ -465,7 +464,7 @@ export async function openNational(content,api,safe,trailSegments) {
   }
   paintParadas();
   const timer=setInterval(poll,1000);
-  cleanup=()=>{clearInterval(timer);audio?.close().catch(()=>{});map.remove();};
+  cleanup=()=>{clearInterval(timer);content.removeEventListener("pointerdown",openAudio);content.removeEventListener("keydown",openAudio);audio?.close().catch(()=>{});map.remove();};
   poll();
   return true;
 }

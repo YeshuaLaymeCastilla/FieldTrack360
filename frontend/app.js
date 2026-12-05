@@ -1,3 +1,4 @@
+import { prepareMapAudio } from "./national-map.js";
 import { closeViewer, openViewer, stopSharing, syncSharing, toggleSharing } from "./tracking.js";
 import { shiftSummary, shiftPlan, shiftChoices, shiftCards } from "./shifts.js";
 
@@ -136,7 +137,7 @@ function metrics(rows) {
     ["Incidencias abiertas", incidents]];
   if (state.tab === "AuditTrack") {
     values.push(["Pendientes", rows.filter(a => a.status === "pending").length],
-      ["Vencidas sin completar", rows.filter(a => a.status !== "valid" && Date.parse(a.due_utc) < Date.now()).length]);
+      ["Vencidas sin completar", rows.filter(a => a.status !== "valid" && calendar.format(new Date(a.due_utc)) < calendar.format(new Date())).length]);
   }
   return '<div class="metrics">' + values.map(([label, value]) =>
     `<div class="metric">${label}<strong>${value}</strong></div>`).join("") + "</div>";
@@ -163,7 +164,8 @@ function assignForm(workers, activity=null) {
       <label data-destination-list hidden>Destinos guardados<select data-assignment-place><option value="">Seleccionar destino</option>${savedPlaces.map(place=>
         `<option value="${place.id}">${safe(place.name)}${place.city?" · "+safe(place.city):""}</option>`).join("")}</select></label>
       <label>Trabajador<select name="worker_id">${workers.map(w=>`<option value="${w.id}" ${w.id===selected?"selected":""}>${safe(w.name)}</option>`).join("")}</select></label>
-      <label>Fecha límite (hora del Perú)<input type="datetime-local" name="due" value="${activity ? localDue.format(new Date(activity.due_utc)).replace(" ","T") : ""}" required></label>
+      <label>Día de visita (hora del Perú)<input type="date" name="due" value="${activity ? calendar.format(new Date(activity.due_utc)) : ""}" required></label>
+      ${activity?"":'<label>Cantidad de puntos<input id="assignment-point-count" type="number" min="1" max="20" value="1" required></label><label data-point-picker hidden>Punto a configurar<select id="assignment-point-index" aria-label="Punto a configurar"></select></label>'}
       <input name="lat" type="hidden" value="${activity?.lat ?? ""}">
       <input name="lon" type="hidden" value="${activity?.lon ?? ""}">
       <label>Radio (m)<input name="radius" type="number" min="1" max="10" value="${Math.min(10,Math.max(1,activity?.radius ?? 10))}" required></label>
@@ -232,6 +234,12 @@ function photoCard(photo, index) {
     ${photo.note ? "<p>"+safe(photo.note)+"</p>" : ""}
     ${photo.flags.length ? "<ul>"+photo.flags.map(flag=>"<li>"+safe(plainFlags[flag] ?? flag)+"</li>").join("")+"</ul>" : '<p class="muted">Sin observaciones automáticas.</p>'}
     ${photo.distance == null ? "" : `<p>La ubicación disponible está a <strong>${photo.distance} m</strong> del destino.</p>`}
+    <dl class="capture-timing">
+      <div><dt>Llegada GPS</dt><dd>${photo.exif?.arrival_at_ms ? date(photo.exif.arrival_at_ms) : "Sin entrada confirmada"}</dd></div>
+      <div><dt>Hora de la foto</dt><dd>${photo.exif?.capture_utc ? date(photo.exif.capture_utc) : "La foto no informa una hora verificable"}</dd></div>
+      <div><dt>Tiempo entre llegada y foto</dt><dd>${photo.exif?.seconds_from_arrival!=null ?
+        `${Math.floor(photo.exif.seconds_from_arrival/60)} min ${photo.exif.seconds_from_arrival%60} s` : "Sin datos suficientes"}</dd></div>
+    </dl>
     ${notesMarkup(photo.notes,true)}
     ${final ? `<section class="decision-history"><h3>Historial de decisión</h3>
       <p><strong>${final==="valid"?"Actividad aprobada":"Actividad rechazada"}</strong> · ${date(photo.decided_at)} (hora del Perú)
@@ -265,7 +273,7 @@ async function details(a) {
   return `<section class="panel activity-detail"><div class="split"><h2>${safe(a.title)}</h2><button class="secondary" data-back>Volver</button></div>
     <p><strong>Destino</strong> ${safe([a.destination,a.city,a.department].filter(Boolean).filter((v,i,list)=>list.indexOf(v)===i).join(" · "))}</p>
     <p>${a.category ? `<strong>Tipo de actividad:</strong> ${safe(categories[a.category])} - `:""}<strong>Responsable:</strong> ${safe(a.worker)}</p>
-    <p><strong>Fecha límite</strong> ${date(a.due_utc)} (hora del Perú)</p>
+    <p><strong>Día de visita</strong> ${calendar.format(new Date(a.due_utc))} (hora del Perú)</p>
     ${oversight?`<p><a href="${map}" target="_blank" rel="noopener">Ver destino en el mapa</a> · <span id="activity-seen" aria-live="polite">${a.opened_at?"Vista "+date(a.opened_at):"Aún no vista"}</span></p>`:""}
     </section>
     ${oversight && !data.evidence.length ? assignForm(fieldWorkers,a) : ""}
@@ -286,7 +294,7 @@ function fieldControls(workers) {
         .map(city=>`<option ${city===fieldFilters.city?"selected":""}>${safe(city)}</option>`).join("")}</select></label>
     <label>Tipo de actividad<select id="field-category"><option value="">Todos los tipos</option>
       ${Object.entries(categories).map(([id,label])=>`<option value="${id}" ${id===fieldFilters.category?"selected":""}>${safe(label)}</option>`).join("")}</select></label>
-    <label>Fecha límite<input id="field-day" type="date" value="${safe(fieldFilters.day)}"></label></section>`;
+    <label>Día de visita<input id="field-day" type="date" value="${safe(fieldFilters.day)}"></label></section>`;
 }
 
 function paintField() {
@@ -364,7 +372,7 @@ function auditControls(workers) {
     <label>Trabajador<select id="worker"><option value="">Todos</option>${workerOptions(workers)}</select></label>
     <label>Estado<select id="status">${options([["","Todos"], ...Object.entries(statuses)], state.status)}</select></label>
     <label>Incidencias<select id="incident">${options([["","Todas"],["open","Abiertas"],["none","Sin abiertas"]], state.incident)}</select></label>
-    <label>Fecha límite<select id="period">${options([["all","Todas"],["today","Hoy"],["week","Últimos siete días"]], state.period)}</select></label>
+    <label>Día de visita<select id="period">${options([["all","Todas"],["today","Hoy"],["week","Últimos siete días"]], state.period)}</select></label>
     <label>Desde<input type="date" id="from" value="${safe(state.from)}"></label>
     <label>Hasta<input type="date" id="to" value="${safe(state.to)}"></label>
     </div></section>`;
@@ -408,9 +416,9 @@ function auditCharts(rows) {
 function auditTable(rows) {
   if (!rows.length) return '<p class="panel muted">No hay actividades para estos filtros.</p>';
   return `<div class="panel table-scroll"><table><thead><tr><th scope="col">Actividad</th><th scope="col">Responsable</th>
-    <th scope="col">Fecha límite</th><th scope="col">Estado</th><th scope="col">Incidencias abiertas</th><th scope="col">Detalle</th>
+    <th scope="col">Día de visita</th><th scope="col">Estado</th><th scope="col">Incidencias abiertas</th><th scope="col">Detalle</th>
     </tr></thead><tbody>${rows.map(a => `<tr><th scope="row">${safe(a.title)}<small>${safe(a.destination)}</small></th>
-    <td>${safe(a.worker)}</td><td>${date(a.due_utc)}</td><td>${badge(a.status)}</td><td>${a.open_incidents}</td>
+    <td>${safe(a.worker)}</td><td>${calendar.format(new Date(a.due_utc))}</td><td>${badge(a.status)}</td><td>${a.open_incidents}</td>
     <td><button class="secondary" data-open="${a.id}" aria-label="Ver ${safe(a.title)}">Ver</button></td></tr>`
     ).join("")}</tbody></table></div>`;
 }
@@ -418,7 +426,7 @@ function auditTable(rows) {
 function cards(rows) {
   return rows.map(a => `<article class="panel split"><div><h3>${safe(a.title)}</h3>
     <p>Destino: ${safe(a.destination)}${a.city ? " · "+safe(a.city) : ""}</p>
-    <small>${a.category ? `${safe(categories[a.category])} - ` : ""}Responsable: ${safe(a.worker)} · Fecha límite: ${date(a.due_utc)} (hora del Perú)</small></div>
+    <small>${a.category ? `${safe(categories[a.category])} - ` : ""}Responsable: ${safe(a.worker)} · Día de visita: ${calendar.format(new Date(a.due_utc))} (hora del Perú)</small></div>
     <div class="actions">${a.open_incidents ? `<span class="badge observed">${a.open_incidents} abierta(s)</span>` : ""}
     ${badge(a.status)}${isSupervisor()? `<span class="badge">${a.opened_at?"Vista":"Aún no vista"}</span>`:""}<button data-open="${a.id}" class="secondary">Ver actividad</button></div></article>`).join("") ||
     '<p class="panel muted">No hay actividades para este filtro.</p>';
@@ -457,7 +465,7 @@ function unplannedActivities() {
   const visible=pending.filter(activity=>!shiftFilters.day || calendar.format(new Date(activity.due_utc))===shiftFilters.day);
   if (!visible.length) return "";
   return `<section class="panel"><h2>Actividades por iniciar</h2><ul class="shift-stops">
-    ${visible.map(activity=>`<li><strong>${safe(activity.title)}</strong><p>${safe(activity.destination)} · ${date(activity.due_utc)}</p>
+    ${visible.map(activity=>`<li><strong>${safe(activity.title)}</strong><p>${safe(activity.destination)} · ${calendar.format(new Date(activity.due_utc))}</p>
     ${calendar.format(new Date(activity.due_utc))<=today
       ? `<button type="button" data-start-activity="${activity.id}">Comenzar ruta</button>`
       : '<small>Disponible en la fecha programada.</small>'}</li>`).join("")}</ul></section>`;
@@ -660,6 +668,39 @@ async function focusAssignmentRegion(form,map,status) {
     status.textContent="No se pudo centrar el mapa. Puedes moverlo o elegir un destino guardado.";
   }
 }
+const pointDrafts=new WeakMap();
+const pointFields=["destination","lat","lon","radius"];
+const emptyPoint=()=>({destination:"",lat:"",lon:"",radius:"10"});
+function assignmentPoints(form) {
+  if (!pointDrafts.has(form)) pointDrafts.set(form,{index:0,points:[emptyPoint()]});
+  return pointDrafts.get(form);
+}
+function collectPoint(form) {
+  return Object.fromEntries(pointFields.map(name=>[name,form.elements[name].value]));
+}
+function switchAssignmentPoint(form,index,requestedCount) {
+  const drafts=assignmentPoints(form);
+  drafts.points[drafts.index]=collectPoint(form);
+  if (requestedCount!==undefined) {
+    if (requestedCount<drafts.points.length && drafts.points.slice(requestedCount).some(point=>point.destination||point.lat)
+        && !window.confirm("¿Quitar los puntos adicionales del formulario?")) {
+      byId("assignment-point-count").value=drafts.points.length;
+      return;
+    }
+    drafts.points=Array.from({length:requestedCount},(_,i)=>drafts.points[i] ?? emptyPoint());
+  }
+  drafts.index=Math.min(Math.max(0,index),drafts.points.length-1);
+  const selector=byId("assignment-point-index");
+  selector.closest("label").hidden=drafts.points.length===1;
+  selector.innerHTML=drafts.points.map((point,i)=>`<option value="${i}">Punto ${i+1}${point.destination?" · "+safe(point.destination):""}</option>`).join("");
+  selector.value=drafts.index;
+  for(const name of pointFields) form.elements[name].value=drafts.points[drafts.index][name];
+  const saved=form.querySelector("[data-assignment-place]");
+  saved.value="";
+  form.dispatchEvent(new Event("destination-draft"));
+  form.querySelector("[data-destination-status]").textContent=form.elements.lat.value?"Destino marcado.":"Marca el destino en el mapa.";
+}
+
 function chooseSavedDestination(name) {
   return new Promise(resolve=>{
     const dialog=document.createElement("dialog");
@@ -733,6 +774,10 @@ function openAssignmentMap(form) {
     form.querySelector("[data-destination-status]").textContent="Marca el destino en el mapa.";
     focusAssignmentRegion(form,map,status);
   });
+  form.addEventListener("destination-draft",()=>{
+    mark();
+    if (latInput.value && lonInput.value) map.setView([Number(latInput.value),Number(lonInput.value)],17);
+  });
   form.addEventListener("destination-saved",()=>{
     map.setView([Number(latInput.value),Number(lonInput.value)],17);
     mark();
@@ -761,6 +806,7 @@ byId("logout").onclick = () => run(async () => {
 byId("workspace").onclick = event => {
   const button = event.target.closest("button");
   if (!button || busy) return;
+  if (button.dataset.tab==="Seguimiento" && state.tab!=="Seguimiento") prepareMapAudio();
   if (button.hasAttribute("data-map")) {
     openAssignmentMap(button.form);
   } else if (button.dataset.fieldPage) {
@@ -855,6 +901,15 @@ function updateAuditFilter(event) {
   paintAudit();
 }
 content.onchange = event => {
+  if (event.target.id==="assignment-point-count" || event.target.id==="assignment-point-index") {
+    if (!event.target.validity.valid) return;
+    const form=event.target.form;
+    const drafts=assignmentPoints(form);
+    if (event.target.id==="assignment-point-count")
+      switchAssignmentPoint(form,drafts.index,Number(event.target.value));
+    else switchAssignmentPoint(form,Number(event.target.value));
+    return;
+  }
   if (updateFieldFilter(event)) return;
   if (event.target.matches(".camera-action input")) {
     event.target.closest(".camera-action").querySelector("[data-camera-file]").textContent=
@@ -933,24 +988,44 @@ content.onsubmit = event => {
       }
       case "assign":
       case "edit":
-        if (!fields.lat || !fields.lon) {
-          const saved=savedPlaces.find(place=>searchKey(place.name)===searchKey(fields.destination) &&
-            searchKey(place.city)===searchKey(fields.city) && searchKey(place.department)===searchKey(fields.department));
-          if (!saved || form.dataset.form==="edit") throw new Error("Marca el destino en el mapa o selecciona un lugar guardado.");
-          const choice=await chooseSavedDestination(fields.destination);
-          if (choice==="replace") throw new Error("Marca el punto nuevo en el mapa y vuelve a guardar.");
-          if (choice!=="existing") return;
-          Object.assign(fields,{lat:saved.lat,lon:saved.lon,catalog_choice:"existing"});
-        }
         {
-          const endpoint=form.dataset.form==="edit" ? path+"/edit" : "/api/activities";
-          const payload={...fields,due:fields.due+":00-05:00"};
-          try { await api(endpoint,payload); }
-          catch(error) {
-            if (error.detail?.code!=="destination_exists") throw error;
-            const choice=await chooseSavedDestination(fields.destination);
-            if (choice!=="existing" && choice!=="replace") return;
-            await api(endpoint,{...payload,catalog_choice:choice});
+          const editing=form.dataset.form==="edit";
+          const drafts=assignmentPoints(form);
+          drafts.points[drafts.index]=collectPoint(form);
+          const payloads=[];
+          for (let i=0;i<drafts.points.length;i++) {
+            const point={...drafts.points[i]};
+            if (!point.destination.trim()) {
+              if (!editing) switchAssignmentPoint(form,i);
+              throw new Error(`Escribe el destino del punto ${i+1}.`);
+            }
+            if (!point.lat || !point.lon) {
+              const saved=savedPlaces.find(place=>searchKey(place.name)===searchKey(point.destination) &&
+                searchKey(place.city)===searchKey(fields.city) && searchKey(place.department)===searchKey(fields.department));
+              if (saved && !editing) {
+                const choice=await chooseSavedDestination(point.destination);
+                if (choice==="existing") Object.assign(point,{lat:saved.lat,lon:saved.lon,catalog_choice:choice});
+                else if (choice!=="replace") return;
+              }
+              if (!point.lat || !point.lon) {
+                if (!editing) switchAssignmentPoint(form,i);
+                throw new Error(`Marca el destino del punto ${i+1} en el mapa.`);
+              }
+            }
+            payloads.push({...fields,...point,due:fields.due+"T23:59:59-05:00"});
+          }
+          if (editing) await api(path+"/edit",payloads[0]);
+          else {
+            while (true) {
+              try { await api("/api/activities/batch",payloads); break; }
+              catch(error) {
+                if (error.detail?.code!=="destination_exists") throw error;
+                const item=payloads[error.detail.point_index];
+                const choice=await chooseSavedDestination(item.destination);
+                if (choice!=="existing" && choice!=="replace") return;
+                item.catalog_choice=choice;
+              }
+            }
           }
         }
         break;

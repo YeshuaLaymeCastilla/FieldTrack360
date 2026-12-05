@@ -11,6 +11,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from .auth import current_user, supervisor
 from .db import connect, event
+from .evidence import capture_timing
 from .operations import activity_for, has_active_route
 
 router = APIRouter(prefix="/api")
@@ -55,6 +56,8 @@ def detail(activity_id: int, user=Depends(current_user)):
         for photo in photos:
             photo["exif"] = json.loads(photo["exif"])
             photo["flags"] = json.loads(photo["flags"])
+            if not photo["exif"].get("arrival_at_ms") and photo["exif"].get("captured_at"):
+                capture_timing(db,activity_id,photo["exif"])
             if photo["distance"] < 0:
                 photo["lat"] = photo["lon"] = photo["distance"] = None
             photo["review_history"]=[dict(row) for row in db.execute("""
