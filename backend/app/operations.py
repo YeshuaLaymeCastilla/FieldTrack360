@@ -71,6 +71,8 @@ def activities(user=Depends(current_user)):
             row["status"] = "submitted" if row["evidence_utc"] else "pending"
             row.pop("open_incidents", None)
             row.pop("distance_m", None)
+            for private in ("lat","lon","radius"):
+                row.pop(private,None)
     return rows
 
 

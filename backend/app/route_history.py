@@ -32,7 +32,7 @@ def readable_readings(db, shift_id, points, now):
 
 def activity_fences(db, shift_id):
     fences=[dict(row) for row in db.execute("""
-        SELECT a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius,
+        SELECT a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius,s.field_day,
                1000*max(unixepoch(a.created_at),coalesce(unixepoch(s.started_at),0)) AS created_at_ms
         FROM work_shift_activities link JOIN activities a ON a.id=link.activity_id
         JOIN work_shifts s ON s.id=link.shift_id
@@ -45,8 +45,26 @@ def activity_fences(db, shift_id):
         overlaps=any(other["id"]!=fence["id"] and
                      distance_m(fence["lat"],fence["lon"],other["lat"],other["lon"])<=fence["radius"]+other["radius"]
                      for other in fences)
-        fence["periods"]=periods.get(fence["id"],[]) if overlaps else [(fence["created_at_ms"],None)]
+        fence["periods"]=periods.get(fence["id"],[]) if overlaps and not fence["field_day"] else [(fence["created_at_ms"],None)]
     return fences
+
+
+def physical_fences(fences):
+    physical={}
+    for fence in fences:
+        if not fence["field_day"]:
+            yield fence
+            continue
+        key=(round(fence["lat"],6),round(fence["lon"],6),fence["radius"])
+        if key not in physical:
+            physical[key]=dict(fence)
+        else:
+            shared=physical[key]
+            shared["name"]+=" / "+fence["name"]
+            start=min(shared["created_at_ms"],fence["created_at_ms"])
+            shared["created_at_ms"]=start
+            shared["periods"]=[(start,None)]
+    yield from physical.values()
 
 
 def attributed_visits(fence,points):
@@ -195,7 +213,7 @@ def route(shift_id: int, day: date, response: Response, user=Depends(supervisor)
                     AND h.captured_at_ms=COALESCE(p.captured_at_ms,p.received_at*1000))
             ORDER BY captured_at_ms
         """,(shift_id,max(since-3600000,cutoff),until,shift_id,max(since-3600000,cutoff),until))]
-        fences=activity_fences(db,shift_id)
+        fences=list(physical_fences(activity_fences(db,shift_id)))
         incidents=[dict(row) for row in db.execute("""
             SELECT at,kind FROM route_incidents WHERE shift_id=? AND at>=? AND at<? ORDER BY at
         """,(shift_id,since//1000,until//1000))]

@@ -42,7 +42,10 @@ public final class RouteService extends Service implements LocationListener {
     private static final int EVENT_NOTICE=38;
 
     static boolean isTracking(int shift) { return shift>0 && activeShift==shift; }
-    private static final String STOP = "org.fieldtrack.mobile.STOP";
+    static boolean hasActiveTracking() {
+        RouteService service=active;
+        return service!=null && !service.ended.get() && activeShift>0;
+    }
     private static final int NOTIFICATION = 12;
     private final ScheduledExecutorService network = Executors.newSingleThreadScheduledExecutor();
     private final ArrayDeque<JSONObject> queue = new ArrayDeque<>();
@@ -58,10 +61,6 @@ public final class RouteService extends Service implements LocationListener {
     private long lastGpsFix;
 
     @Override public int onStartCommand(Intent intent, int flags, int startId) {
-        if (intent != null && STOP.equals(intent.getAction())) {
-            stopSelf();
-            return START_NOT_STICKY;
-        }
         if (api != null) return START_NOT_STICKY;
         if (intent == null || intent.getStringExtra("origin") == null) {
             stopSelf();
@@ -322,18 +321,16 @@ public final class RouteService extends Service implements LocationListener {
 
     private Notification notification(String text) {
         int flags = PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT;
-        PendingIntent stop = PendingIntent.getService(this,1,new Intent(this,RouteService.class).setAction(STOP),flags);
         PendingIntent open = PendingIntent.getActivity(this,2,new Intent(this,MainActivity.class),flags);
         return new Notification.Builder(this,CHANNEL)
                 .setSmallIcon(android.R.drawable.ic_menu_mylocation)
                 .setContentTitle("FieldTrack comparte tu ubicación")
                 .setContentText(text).setContentIntent(open).setOngoing(true).setOnlyAlertOnce(true)
-                .addAction(new Notification.Action.Builder(null,"Detener",stop).build()).build();
+                .build();
     }
 
     @Override public void onTaskRemoved(Intent rootIntent) {
-        stopReason="closed";
-        stopSelf();
+        logEvent("app_swiped");
         super.onTaskRemoved(rootIntent);
     }
 

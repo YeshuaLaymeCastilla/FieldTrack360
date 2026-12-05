@@ -8,7 +8,7 @@ from pydantic import BaseModel, Field
 from .auth import current_user, supervisor
 from .db import connect
 from .shifts import worker_shift
-from .route_history import PERU, activity_fences, attributed_visits, readable_readings
+from .route_history import PERU, activity_fences, attributed_visits, physical_fences, readable_readings
 from .evidence import distance_m
 
 router = APIRouter(prefix="/api/tracking")
@@ -56,7 +56,7 @@ class CapturedPosition(Position):
 
 
 class ClientIncident(BaseModel):
-    kind: Literal["network_lost","closed","screen_off","screen_on","app_background","app_foreground","gps_disabled","gps_enabled"]
+    kind: Literal["network_lost","closed","app_swiped","screen_off","screen_on","app_background","app_foreground","gps_disabled","gps_enabled"]
     at: int = Field(gt=0)
 
 
@@ -173,7 +173,7 @@ def heartbeat(shift_id, body, user):
 
 
 def recent_transitions(db, shift_id, now):
-    fences = activity_fences(db,shift_id)
+    fences = list(physical_fences(activity_fences(db,shift_id)))
     if not fences:
         return []
     start = min(fence["created_at_ms"] for fence in fences)
@@ -228,7 +228,7 @@ def overview(response: Response, user=Depends(supervisor)):
         by_worker={route["worker_id"]:route for route in routes}
         for route in routes:
             route["history_shift_id"]=route["id"]
-            route["geofences"]=activity_fences(db,route["id"]) if route["id"] else []
+            route["geofences"]=list(physical_fences(activity_fences(db,route["id"]))) if route["id"] else []
         for row in db.execute("""
             SELECT a.worker_id,a.id,a.title AS name,a.destination,a.lat,a.lon,a.radius
             FROM activities a JOIN activity_report report ON report.id=a.id
@@ -258,7 +258,7 @@ def overview(response: Response, user=Depends(supervisor)):
         for route in routes:
             if route["history_shift_id"] is None and route["points"]:
                 route["history_shift_id"]=route["points"][-1]["shift_id"]
-                route["geofences"]+=activity_fences(db,route["history_shift_id"])
+                route["geofences"]+=list(physical_fences(activity_fences(db,route["history_shift_id"])))
             points=route["points"]
             if len(points)>3500:
                 stride=(len(points)-1)/3499

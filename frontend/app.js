@@ -93,6 +93,8 @@ async function api(path, body, {signal} = {}) {
 function uploadEvidence(path,data,output) {
   return new Promise((resolve,reject)=>{
     const upload=new XMLHttpRequest();
+    const started=performance.now();
+    let sent=null;
     upload.open("POST",path);
     if (output) output.textContent="Preparando foto…";
     upload.upload.onprogress=event=>{
@@ -100,13 +102,15 @@ function uploadEvidence(path,data,output) {
       const percent=Math.round(100*event.loaded/event.total);
       output.textContent=percent<100?`Enviando foto… ${percent}%`:"Validando evidencia…";
     };
+    upload.upload.onload=()=>{sent=performance.now();};
     upload.onload=()=>{
       try {
         const result=JSON.parse(upload.responseText);
         if (upload.status<200 || upload.status>=300) {
           if (upload.status===401) showLogin();
           reject(new Error(typeof result.detail==="string"?result.detail:"No pudimos guardar la evidencia."));
-        } else resolve(result);
+        } else resolve({...result,uploadSeconds:sent===null?null:(sent-started)/1000,
+          responseSeconds:sent===null?null:(performance.now()-sent)/1000});
       } catch { reject(new Error("El servidor no devolvió una respuesta válida.")); }
     };
     upload.onerror=()=>reject(new Error("Se interrumpió la conexión. La foto sigue lista para reintentar."));
@@ -230,7 +234,7 @@ function notesMarkup(notes, supervisorView) {
 
 function receipt(data) {
   if (!data.evidence.length) {
-    if (android && !data.route_started) return `<div class="panel"><p>Comienza tu ruta en Jornadas para enviar la evidencia.</p>
+    if (android && !data.route_started) return `<div class="panel"><p>Comienza tu jornada para enviar la evidencia.</p>
       <button type="button" data-tab="Jornadas">Ir a Jornadas</button></div>`;
     return proofForm();
   }
@@ -266,6 +270,8 @@ function photoCard(photo, index) {
     ${photo.has_original ? `<p><a href="/api/evidence/${photo.id}/original">Descargar foto original</a></p>` : ""}
     ${photo.note ? "<p>"+safe(photo.note)+"</p>" : ""}
     ${photo.flags.length ? "<ul>"+photo.flags.map(flag=>"<li>"+safe(plainFlags[flag] ?? flag)+"</li>").join("")+"</ul>" : '<p class="muted">Sin observaciones automáticas.</p>'}
+    ${!final && photo.flags.some(flag=>/zona|GPS|teléfono/.test(flag))
+      ? `<p><button type="button" class="secondary" data-recheck-location="${photo.id}">Revisar ubicación con la ruta</button></p>`:""}
     ${photo.distance == null ? "" : `<p>La ubicación disponible está a <strong>${photo.distance} m</strong> del destino.</p>`}
     <dl class="capture-timing">
       <div><dt>Llegada GPS</dt><dd>${photo.exif?.arrival_at_ms ? date(photo.exif.arrival_at_ms) : "Sin entrada confirmada"}</dd></div>
@@ -550,21 +556,58 @@ function renderShiftChoices() {
   byId("shift-save").disabled = !choices.available;
 }
 
-function unplannedActivities() {
-  if (isSupervisor()) return "";
-  const linked=new Set(shiftRows.flatMap(shift=>shift.activities.map(activity=>activity.id)));
+function pastWorkerVisits(today) {
+  const days=new Map();
+  for (const activity of newestFirst(shiftActivities)) {
+    const key=calendar.format(new Date(activity.due_utc));
+    if (key>=today) continue;
+    if (!days.has(key)) days.set(key,[]);
+    days.get(key).push(activity);
+  }
+  if (!days.size) return "";
+  return `<details class="panel" data-past-visits><summary>Actividades anteriores</summary>
+    ${[...days].map(([key,rows])=>`<section><h3>${safe(date(key+"T12:00:00-05:00").split(",")[0])}</h3>
+      <ul class="worker-stops">${rows.map(activity=>`<li><strong>${safe(activity.destination)}</strong><p>${safe(activity.title)}</p>
+        <p>${activity.evidence_utc?`Enviada · ${date(activity.evidence_utc)}`:"Sin evidencia registrada"}</p>
+        ${activity.evidence_utc?`<button type="button" class="secondary" data-shift-activity="${activity.id}">Ver entrega</button>`:""}</li>`).join("")}</ul></section>`).join("")}
+    </details>`;
+}
+
+function workerDay() {
   const today=calendar.format(new Date(shiftTime));
-  const pending=shiftActivities.filter(activity=>activity.status==="pending" && !linked.has(activity.id));
-  const visible=pending.filter(activity=>!shiftFilters.day || calendar.format(new Date(activity.due_utc))===shiftFilters.day);
-  if (!visible.length) return "";
-  return `<section class="panel"><h2>Actividades por iniciar</h2><ul class="shift-stops">
-    ${visible.map(activity=>`<li><strong>${safe(activity.title)}</strong><p>${safe(activity.destination)} · ${calendar.format(new Date(activity.due_utc))}</p>
-    ${calendar.format(new Date(activity.due_utc))<=today
-      ? `<button type="button" data-start-activity="${activity.id}">Comenzar ruta</button>`
-      : '<small>Disponible en la fecha programada.</small>'}</li>`).join("")}</ul></section>`;
+  const current=shiftRows.find(shift=>!shift.finished_at&&shift.started_at&&calendar.format(new Date(shift.planned_start))===today);
+  const assigned=new Map(shiftActivities.filter(activity=>calendar.format(new Date(activity.due_utc))===today)
+    .map(activity=>[activity.id,activity]));
+  for (const activity of current?.activities ?? []) {
+    if (!assigned.has(activity.id)) assigned.set(activity.id,activity);
+  }
+  const rows=[...assigned.values()].sort((a,b)=>a.id-b.id);
+  const delivered=rows.filter(activity=>activity.evidence_utc);
+  return `<section class="panel worker-day">
+    <div class="split"><h2>Mi jornada de hoy</h2><span>${date(shiftTime).split(",")[0]}</span></div>
+    ${current ? `<p><strong>Inicio registrado</strong> · ${date(current.started_at)}</p>`
+      : rows.length ? '<button type="button" data-start-day>Comenzar jornada</button>' : ""}
+    ${rows.length ? `<p>${delivered.length} de ${rows.length} visitas con evidencia</p><ol class="worker-stops">${rows.map(activity=>`
+    <li><strong>${safe(activity.destination)}</strong><p>${safe(activity.title)}</p>
+    ${activity.evidence_utc ? `<p class="worker-receipt">Enviada · ${date(activity.evidence_utc)}</p><button type="button" class="secondary" data-shift-activity="${activity.id}">Ver entrega</button>`
+      : current ? `<button type="button" class="secondary" data-shift-activity="${activity.id}">Enviar evidencia</button>` : ""}
+    </li>`).join("")}</ol>`:'<p>No tienes visitas asignadas para hoy.</p>'}
+    </section>`+pastWorkerVisits(today);
 }
 
 function paintShifts() {
+  if (!isSupervisor()) {
+    const target=byId("shift-results");
+    const markup=workerDay();
+    if (target.lastMarkup!==markup) {
+      const expanded=target.querySelector("[data-past-visits]")?.open;
+      target.innerHTML=markup;
+      const past=target.querySelector("[data-past-visits]");
+      if (past && expanded) past.open=true;
+      target.lastMarkup=markup;
+    }
+    return;
+  }
   const visible = shiftRows.filter(shift =>
     (!shiftFilters.day || calendar.format(new Date(shift.planned_start)) === shiftFilters.day) &&
     (!shiftFilters.person || String(shift.worker_id) === shiftFilters.person));
@@ -574,7 +617,7 @@ function paintShifts() {
     <p>${stops.length} asignadas · ${done} completadas · ${stops.length - done} sin completar ·
     ${stops.length ? Math.round(100 * done / stops.length) : 0}% de avance</p></section>`;
   const results=byId("shift-results");
-  const markup=totals + (isSupervisor() ? shiftSummary(visible) : "") + unplannedActivities() +
+  const markup=totals + (isSupervisor() ? shiftSummary(visible) : "") +
     shiftCards(visible, shiftTime, isSupervisor(), date, safe, badge, android);
   if (results.lastMarkup!==markup) {
     const expanded=new Set([...results.querySelectorAll("details[open]")].map(node=>node.querySelector("form")?.dataset.shiftId).filter(Boolean));
@@ -610,6 +653,11 @@ async function render() {
     shiftRows = data.shifts;
     shiftActivities = rows;
     shiftTime = data.server_time;
+    if (!isSupervisor()) {
+      content.innerHTML='<div id="shift-results"></div>';
+      paintShifts();
+      return;
+    }
     const people = isSupervisor() ? `<label>Trabajador<select id="shift-person"><option value="">Todos</option>
       ${workers.map(worker => `<option value="${worker.id}" ${String(worker.id) === shiftFilters.person ? "selected" : ""}>${safe(worker.name)}</option>`).join("")}</select></label>` : "";
     content.innerHTML = (isSupervisor() ? shiftPlan(workers, safe) : "") +
@@ -624,7 +672,7 @@ async function render() {
     content.innerHTML = auditControls(workers) + '<p id="audit-sync" class="muted">Actualización automática cada 3 segundos.</p><div id="audit-results"></div>';
     content.insertAdjacentHTML("beforeend", '<details id="power-bi" class="panel"><summary>Informe de Power BI</summary><p><a class="button secondary" href="/reportes/FieldTrack360-PowerBI.zip" download>Descargar proyecto de Power BI</a></p><div id="power-bi-content"><button type="button" data-power-bi>Mostrar informe</button></div></details>');
     paintAudit();
-    content.insertAdjacentHTML("beforeend",comparisonControls());
+    byId("audit-results").insertAdjacentHTML("beforebegin",comparisonControls());
     paintComparison();
     return;
   }
@@ -944,7 +992,13 @@ byId("workspace").onclick = event => {
   const button = event.target.closest("button");
   if (!button || busy) return;
   if (button.dataset.tab==="Seguimiento" && state.tab!=="Seguimiento") prepareMapAudio();
-  if (button.hasAttribute("data-map")) {
+  if (button.dataset.recheckLocation && isSupervisor()) {
+    run(async()=>{
+      await api(`/api/evidence/${Number(button.dataset.recheckLocation)}/recheck-location`,{});
+      await refreshProof();
+      notice("Ubicación comparada con el historial.");
+    },button);
+  } else if (button.hasAttribute("data-map")) {
     openAssignmentMap(button.form);
   } else if (button.dataset.fieldPage) {
     const filters=listFilters();
@@ -982,11 +1036,10 @@ byId("workspace").onclick = event => {
     run(() => toggleSharing(Number(button.dataset.sharePosition), api), button);
   } else if (button.hasAttribute("data-test-route-sound") && android) {
     native("sound");
-  } else if (button.dataset.startActivity) {
-    run(async()=>{
-      const shift=await api(`/api/shifts/from-activity/${Number(button.dataset.startActivity)}`,{});
-      if (android) { native("start",shift.id); await render(); return; }
-      await api(`/api/shifts/${shift.id}/start`,{});
+  } else if (button.hasAttribute("data-start-day") && !isSupervisor()) {
+    if (android) native("day");
+    else run(async()=>{
+      const shift=await api("/api/shifts/day/start",{});
       await toggleSharing(shift.id,api);
       await render();
     },button);
@@ -1183,7 +1236,10 @@ content.onsubmit = event => {
         const original=await uploadEvidence(path+(form.dataset.form==="proof"?"/evidence":"/evidence-notes"),data,form.querySelector("[data-upload-progress]"));
         const updated=original.receipt?{evidence:[original.receipt]}:await api(path);
         byId("activity-proof").innerHTML=receipt(updated);
-        notice(original.received ? "Entrega registrada." : "Cambios guardados.");
+        if (original.received && original.uploadSeconds!==null) {
+          const seconds=new Intl.NumberFormat("es-PE",{maximumFractionDigits:1});
+          notice(`Entrega registrada. Subida ${seconds.format(original.uploadSeconds)} s · respuesta ${seconds.format(original.responseSeconds)} s${original.processing_ms!=null?` (servidor ${seconds.format(original.processing_ms/1000)} s)`:""}.`);
+        } else notice(original.received ? "Entrega registrada." : "Cambios guardados.");
         return;
       }
       case "review": {
@@ -1223,8 +1279,20 @@ try {
 }
 
 
+window.addEventListener("fieldtrack-route-error",event=>{
+  const results=byId("shift-results");
+  if (!results) return;
+  let message=results.querySelector("[data-route-error]");
+  if (!message) {
+    message=document.createElement("p");
+    message.dataset.routeError="";
+    message.setAttribute("role","status");
+    results.prepend(message);
+  }
+  message.textContent=event.detail;
+});
 window.addEventListener("fieldtrack-route-started",()=>{
   state.tab="Jornadas";
   state.id=null;
-  run(async()=>{await render();notice("Ruta iniciada · ubicación compartida.");});
+  run(render);
 });

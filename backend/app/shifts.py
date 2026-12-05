@@ -154,6 +154,74 @@ def worker_shift(db, shift_id, user):
     return shift
 
 
+@router.get("/shifts/day/active")
+def active_day(user=Depends(current_user)):
+    if user["role"]!="worker":
+        raise HTTPException(403,"Se requiere una cuenta de ejecutivo.")
+    today=datetime.now(PERU_TIME).date().isoformat()
+    with connect() as db:
+        shift=db.execute("""
+            SELECT id,started_at FROM work_shifts WHERE worker_id=? AND started_at IS NOT NULL
+              AND finished_at IS NULL AND date(planned_start,'-5 hours')=?
+        """,(user["id"],today)).fetchone()
+    return {"id":shift["id"] if shift else None,"at":shift["started_at"] if shift else None,
+            "server_ms":int(datetime.now(timezone.utc).timestamp()*1000)}
+
+
+@router.post("/shifts/day/start")
+def start_day(user=Depends(current_user)):
+    if user["role"]!="worker":
+        raise HTTPException(403,"La ruta la inicia el ejecutivo asignado.")
+    now=datetime.now(PERU_TIME)
+    today=now.date().isoformat()
+    midnight=now.replace(hour=0,minute=0,second=0,microsecond=0)
+    end=midnight+timedelta(days=1)
+    worker=user["id"]
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("""
+            UPDATE work_shifts SET finished_at=max(started_at,min(planned_end,?))
+            WHERE worker_id=? AND started_at IS NOT NULL AND finished_at IS NULL
+              AND date(planned_start,'-5 hours')<?
+        """,(utc(midnight),worker,today))
+        shift=db.execute("""
+            SELECT id,started_at FROM work_shifts WHERE worker_id=? AND finished_at IS NULL
+              AND date(planned_start,'-5 hours')=? ORDER BY started_at IS NOT NULL DESC,id LIMIT 1
+        """,(worker,today)).fetchone()
+        tasks=db.execute("""
+            SELECT a.id,link.shift_id FROM activities a
+            LEFT JOIN work_shift_activities link ON link.activity_id=a.id
+            LEFT JOIN work_shifts s ON s.id=link.shift_id
+            WHERE a.worker_id=? AND date(a.due,'-5 hours')=?
+              AND (s.id IS NULL OR s.finished_at IS NULL)
+            ORDER BY a.id
+        """,(worker,today)).fetchall()
+        if not tasks and not (shift and shift["started_at"]):
+            raise HTTPException(409,"No tienes destinos asignados para hoy.")
+        if shift:
+            shift_id=shift["id"]
+            started=shift["started_at"] or utc(now)
+            db.execute("UPDATE work_shifts SET started_at=?,planned_end=?,field_day=1 WHERE id=?",(started,utc(end),shift_id))
+        else:
+            started=utc(now)
+            shift_id=db.execute("""
+                INSERT INTO work_shifts(worker_id,title,planned_start,planned_end,started_at,field_day)
+                VALUES (?,?,?,?,?,1)
+            """,(worker,"Jornada de campo",started,utc(end),started)).lastrowid
+        db.executemany("""
+            INSERT INTO work_shift_activities(shift_id,activity_id) VALUES (?,?)
+            ON CONFLICT(activity_id) DO UPDATE SET shift_id=excluded.shift_id
+        """,((shift_id,task["id"]) for task in tasks))
+        db.execute("""
+            DELETE FROM work_shifts WHERE worker_id=? AND id<>? AND started_at IS NULL
+              AND date(planned_start,'-5 hours')=?
+              AND NOT EXISTS(SELECT 1 FROM work_shift_activities WHERE shift_id=work_shifts.id)
+              AND NOT EXISTS(SELECT 1 FROM shift_exceptions WHERE shift_id=work_shifts.id OR next_shift_id=work_shifts.id)
+              AND NOT EXISTS(SELECT 1 FROM shift_geofences WHERE shift_id=work_shifts.id)
+        """,(worker,shift_id,today))
+    return {"id":shift_id,"at":started,"server_ms":int(datetime.now(timezone.utc).timestamp()*1000)}
+
+
 def select_route_activity(db,shift_id,activity_id,at):
     current=db.execute("SELECT activity_id FROM activity_route_periods WHERE shift_id=? AND end_ms IS NULL",(shift_id,)).fetchone()
     if current and current["activity_id"]==activity_id:

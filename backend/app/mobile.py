@@ -6,7 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, Response
 
 from .auth import Credentials, current_user, issue_session, verify_password
 from .db import connect
-from .shifts import list_shifts, start, worker_shift
+from .shifts import active_day, list_shifts, start, start_day, worker_shift
 from .route_history import PERU
 from .tracking import PositionBatch, Signal, heartbeat, record_batch, stop
 
@@ -33,7 +33,21 @@ def worker(user=Depends(current_user)):
 
 @router.get("/shifts")
 def shifts(user=Depends(worker)):
-    return list_shifts(user)
+    data=list_shifts(user)
+    today=datetime.now(PERU).date()
+    data["shifts"]=[shift for shift in data["shifts"] if
+        datetime.fromisoformat(shift["planned_start"]).astimezone(PERU).date()==today]
+    return data
+
+
+@router.get("/day/active")
+def mobile_active_day(user=Depends(worker)):
+    return active_day(user)
+
+
+@router.post("/day/start")
+def mobile_start_day(user=Depends(worker)):
+    return start_day(user)
 
 
 @router.post("/shifts/{shift_id}/start")
@@ -50,7 +64,7 @@ def start_shift(shift_id: int, user=Depends(worker)):
 
 @router.post("/tracking/{shift_id}/positions")
 def positions(shift_id: int, body: PositionBatch, user=Depends(worker)):
-    return record_batch(shift_id, body, user)
+    return record_batch(shift_id, body, user) | {"transitions":[]}
 
 
 class RouteStop(BaseModel):
@@ -64,4 +78,4 @@ def stop_sharing(shift_id: int, body: RouteStop, user=Depends(worker)):
 
 @router.post("/tracking/{shift_id}/heartbeat")
 def tracking_heartbeat(shift_id: int, body: Signal, user=Depends(worker)):
-    return heartbeat(shift_id,body,user)
+    return heartbeat(shift_id,body,user) | {"transitions":[]}

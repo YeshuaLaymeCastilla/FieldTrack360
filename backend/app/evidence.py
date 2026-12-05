@@ -68,7 +68,7 @@ def inspect_photo(raw):
         return metadata, clean.getvalue()
 
 
-def capture_timing(db,activity_id,meta):
+def capture_timing(db,activity_id,meta,reference_ms=None):
     from .route_history import activity_fences, attributed_visits
     raw_time=meta.get("captured_at")
     capture=None
@@ -95,16 +95,99 @@ def capture_timing(db,activity_id,meta):
     fence=next((row for row in activity_fences(db,shift) if row["id"]==activity_id),None)
     if not fence:
         return
+    limit=int(capture.timestamp()*1000) if capture else (reference_ms or int(time.time()*1000))
     readings=db.execute("""
         SELECT captured_at_ms,lat,lon,accuracy FROM gps_history
-        WHERE shift_id=? AND captured_at_ms>=? ORDER BY captured_at_ms
-    """,(shift,fence["created_at_ms"])).fetchall()
-    limit=int(capture.timestamp()*1000) if capture else int(time.time()*1000)
+        WHERE shift_id=? AND captured_at_ms BETWEEN ? AND ? ORDER BY captured_at_ms
+    """,(shift,max(fence["created_at_ms"],limit-86400000),limit+30000)).fetchall()
     relevant=[visit for visit in attributed_visits(fence,readings) if visit["entry_at"]<=limit]
     if relevant:
-        meta["arrival_at_ms"]=relevant[-1]["entry_at"]
+        visit=relevant[-1]
+        meta["arrival_at_ms"]=visit["entry_at"]
+        meta["inside_at_capture"]=bool(capture and not any(
+            edge is not None and edge<=limit for edge in (visit["exit_at"],visit["signal_lost_at"])))
         if capture:
             meta["seconds_from_arrival"]=(limit-meta["arrival_at_ms"])//1000
+
+
+OUTSIDE_PHOTO="Las coordenadas de la foto están fuera de la zona asignada."
+OUTSIDE_PHONE="El GPS del teléfono cerca de la captura ubica la entrega fuera de la zona."
+LOCATION_CONFLICT="El GPS de la ruta y la ubicación de la foto discrepan."
+NO_RECENT_FIX="No hubo una lectura GPS cerca de la hora de la foto."
+
+OLD_LOCATION_FLAGS={
+    "La foto se tomó fuera de la zona asignada.",
+    "La ubicación de la foto no coincide con la del teléfono.",
+    "Las lecturas recientes ubican al teléfono fuera de la zona asignada.",
+    "No hubo una lectura GPS reciente del teléfono para verificar la entrega.",
+    OUTSIDE_PHOTO,OUTSIDE_PHONE,LOCATION_CONFLICT,NO_RECENT_FIX,
+}
+
+
+def verify_location(db,activity,worker_id,meta,received_ms,require_fix):
+    capture_timing(db,activity["id"],meta,received_ms)
+    captured=meta.get("capture_utc")
+    stamp=int(datetime.fromisoformat(captured).timestamp()*1000) if captured else received_ms
+    fix=db.execute("""
+        SELECT p.lat,p.lon,p.accuracy,p.captured_at_ms,s.started_at
+        FROM work_shift_activities link JOIN work_shifts s ON s.id=link.shift_id
+        JOIN gps_history p ON p.shift_id=s.id
+        WHERE link.activity_id=? AND s.worker_id=? AND p.accuracy<=45
+          AND p.captured_at_ms BETWEEN ? AND ?
+        ORDER BY abs(p.captured_at_ms-?),p.accuracy LIMIT 1
+    """,(activity["id"],worker_id,stamp-30000,stamp+30000,stamp)).fetchone()
+    phone=(fix["lat"],fix["lon"]) if fix else None
+    accuracy=fix["accuracy"] if fix else 0
+    target=(activity["lat"],activity["lon"])
+    radius=activity["radius"]
+    coordinates=meta.get("gps")
+    photo_distance=distance_m(*coordinates,*target) if coordinates else None
+    phone_distance=distance_m(*phone,*target) if phone else None
+    inside=fix is not None and (bool(meta.get("inside_at_capture")) or
+        (phone_distance<=radius and accuracy<=max(12,radius*1.25)))
+    flags=[]
+    if coordinates and phone and distance_m(*coordinates,*phone)>max(25,2*accuracy):
+        flags.append(LOCATION_CONFLICT)
+    elif photo_distance is not None and photo_distance>radius+5 and not inside:
+        flags.append(OUTSIDE_PHOTO)
+    if require_fix:
+        if not fix:
+            flags.append(NO_RECENT_FIX)
+        elif not inside and phone_distance-accuracy>radius:
+            flags.append(OUTSIDE_PHONE)
+    meta.update(validation_version=2,phone_position=list(phone) if phone else None,
+                phone_accuracy=accuracy if phone else None,phone_at_ms=fix["captured_at_ms"] if fix else None,
+                photo_distance_m=round(photo_distance,1) if photo_distance is not None else None,
+                phone_distance_m=round(phone_distance,1) if phone_distance is not None else None,
+                location_source="photo" if coordinates else "phone" if phone else "unavailable")
+    return flags,fix,stamp if captured else None
+
+
+@router.post("/evidence/{evidence_id}/recheck-location")
+def recheck_location(evidence_id: int,user=Depends(supervisor)):
+    with connect() as db:
+        db.execute("BEGIN IMMEDIATE")
+        evidence=db.execute("SELECT * FROM evidence WHERE id=?",(evidence_id,)).fetchone()
+        if not evidence:
+            raise HTTPException(404,"Evidencia no disponible.")
+        if db.execute("SELECT 1 FROM evidence_decisions WHERE evidence_id=?",(evidence_id,)).fetchone():
+            raise HTTPException(409,"La entrega ya tiene una decisión de Supervisión.")
+        activity=activity_for(db,evidence["activity_id"],user)
+        metadata=json.loads(evidence["exif"])
+        received=int(datetime.fromisoformat(evidence["created_at"]).timestamp()*1000)
+        prior=json.loads(evidence["flags"])
+        flags=[flag for flag in prior if flag not in OLD_LOCATION_FLAGS]
+        new,_,_=verify_location(db,activity,activity["worker_id"],metadata,received,True)
+        flags.extend(new)
+        status="observed" if flags else "valid"
+        db.execute("UPDATE evidence SET status=?,flags=?,exif=? WHERE id=?",
+                   (status,json.dumps(flags),json.dumps(metadata),evidence_id))
+        if flags:
+            db.execute("INSERT OR IGNORE INTO incidents(evidence_id) VALUES (?)",(evidence_id,))
+        else:
+            db.execute("UPDATE incidents SET closed_at=strftime('%Y-%m-%dT%H:%M:%SZ','now') WHERE evidence_id=? AND closed_at IS NULL",(evidence_id,))
+        event(db,activity["id"],user["id"],"location_recheck","Supervisión volvió a comparar la foto con la ruta GPS.")
+    return {"ok":True}
 
 
 @router.post("/activities/{activity_id}/evidence", status_code=201)
@@ -117,6 +200,7 @@ def submit(
         raise HTTPException(403, "El trabajador asignado registra la evidencia.")
     with connect() as db:
         activity_for(db, activity_id, user)
+    processing=time.perf_counter()
     raw, metadata, preview = read_photo(photo)
     sha256 = hashlib.sha256(raw).hexdigest()
     with connect() as db:
@@ -126,29 +210,18 @@ def submit(
             raise HTTPException(409,"Comienza la ruta desde Jornadas antes de enviar la evidencia.")
         target = (activity["lat"], activity["lon"])
         now = int(time.time()*1000)
-        fix = db.execute("""
-            SELECT p.lat,p.lon,p.accuracy FROM gps_history p
-            JOIN work_shift_activities link ON link.shift_id=p.shift_id
-            JOIN work_shifts s ON s.id=p.shift_id
-            WHERE link.activity_id=? AND s.worker_id=? AND s.finished_at IS NULL
-              AND p.captured_at_ms BETWEEN ? AND ? AND p.accuracy<=45
-            ORDER BY p.captured_at_ms DESC LIMIT 1
-        """, (activity_id,user["id"],now-120000,now+5000)).fetchone()
-        phone = (fix["lat"],fix["lon"]) if fix else None
-        image_location = metadata["gps"]
-        flags = []
+        mobile=isinstance(fieldtrack_android,str)
+        flags,fix,stamp=verify_location(db,activity,user["id"],metadata,now,mobile)
         if not metadata["captured_at"]:
             flags.append("La foto no trae la fecha y hora en que se tomó.")
-        if not image_location:
+        if not metadata["gps"]:
             flags.append("La foto no trae una ubicación que podamos comprobar.")
-        elif distance_m(*image_location,*target) > activity["radius"]:
-            flags.append("La foto se tomó fuera de la zona asignada.")
-        if image_location and phone and distance_m(*image_location,*phone) > max(50,fix["accuracy"]*2):
-            flags.append("La ubicación de la foto no coincide con la del teléfono.")
-        point = image_location or phone
-        metadata["location_source"] = "photo" if image_location else "phone" if phone else "unavailable"
-        metadata["phone_position"] = list(phone) if phone else None
-        capture_timing(db,activity_id,metadata)
+        if mobile and stamp is not None:
+            if stamp>now+120000:
+                flags.append("La hora de la foto es posterior al envío.")
+            if fix and stamp<int(datetime.fromisoformat(fix["started_at"]).timestamp()*1000)-120000:
+                flags.append("La foto se tomó antes del inicio de la jornada.")
+        point=metadata["gps"] or metadata.get("phone_position")
         lat,lon = point or target
         distance = distance_m(lat,lon,*target) if point else -1
         status = "observed" if flags else "valid"
@@ -167,7 +240,8 @@ def submit(
             db.execute("INSERT INTO incidents(evidence_id) VALUES (?)", (evidence_id,))
         event(db, activity_id, user["id"], "evidence", "Evidencia registrada. " + " ".join(flags))
         receipt=dict(db.execute("SELECT id,note,created_at FROM evidence WHERE id=?",(evidence_id,)).fetchone())
-    return {"id":evidence_id,"received":True,"receipt":receipt|{"notes":[]}}
+    return {"id":evidence_id,"received":True,"receipt":receipt|{"notes":[]},
+            "processing_ms":round((time.perf_counter()-processing)*1000)}
 
 
 def read_photo(upload):

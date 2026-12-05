@@ -172,6 +172,7 @@ export async function openNational(content,api,safe,trailSegments) {
        </div>
        <div id="national-recorded-days" class="actions"></div>
        <div id="national-jobs"></div><div id="national-places"></div>
+       <details id="national-connection" hidden><summary>Historial de conexión</summary><ul></ul></details>
       </div>
     </div>
   </section>`;
@@ -333,13 +334,17 @@ export async function openNational(content,api,safe,trailSegments) {
       }).join("")+"</ul>" : '<p class="muted">Sin entrada confirmada.</p>'}</article>`;
     });
     const labels={offline:"Sin contacto con el teléfono",reconnected:"Conexión recuperada",closed:"App cerrada",
-      stopped:"Ubicación detenida",closed:"App cerrada",network_lost:"El teléfono perdió la conexión",no_gps:"Teléfono conectado, sin GPS",gps_restored:"Lecturas GPS recuperadas",screen_off:"Pantalla apagada",
-      screen_on:"Pantalla encendida",app_background:"App en segundo plano",app_foreground:"App visible",
+      stopped:"Ubicación detenida",network_lost:"El teléfono perdió la conexión",no_gps:"Teléfono conectado, sin GPS",gps_restored:"Lecturas GPS recuperadas",screen_off:"Pantalla apagada",
+      screen_on:"Pantalla encendida",app_swiped:"App retirada de recientes",app_background:"App en segundo plano",app_foreground:"App visible",
       gps_disabled:"GPS desactivado",gps_enabled:"GPS activado",mocked:"Android detectó ubicación simulada",
       gps_jump:"Salto de ubicación descartado",bad_clock:"Hora de captura fuera de rango"};
     const timeline=(archive?.incidents ?? []).map(event=>`<li>${visitTime(event.at*1000)} · ${safe(labels[event.kind] ?? event.kind)}</li>`).join("");
-    const history=timeline ? '<details><summary>Historial de conexión</summary><ul>'+timeline+'</ul></details>' : '';
-    area.innerHTML=(stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "")+history;
+    const history=get("national-connection");
+    const events=history.querySelector("ul");
+    history.hidden=!timeline && !history.open;
+    if (events.lastMarkup!==timeline) {events.innerHTML=timeline;events.lastMarkup=timeline;}
+    const markup=stops.length ? `<p><strong>${verified} de ${stops.length}</strong> paradas con entrada confirmada</p>`+cards.join("") : "";
+    if (area.lastMarkup!==markup) {area.innerHTML=markup;area.lastMarkup=markup;}
   }
 
   async function details(id, zoom = false) {

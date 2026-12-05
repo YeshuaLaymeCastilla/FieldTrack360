@@ -283,3 +283,8 @@ button.decision-modify{background:#ab2c3e;color:white}
 @media(max-width:680px) {
   .evidence-submit{position:sticky;bottom:0;display:grid;gap:6px;padding:8px 0;background:var(--surface);z-index:2}
 }
+
+.worker-stops{display:grid;gap:.75rem;padding-inline-start:1.5rem}
+.worker-stops li{padding:.85rem;background:var(--panel);border:1px solid var(--line);border-radius:12px}
+.worker-stops li p{margin:.45rem 0}
+.worker-receipt{font-weight:650}
